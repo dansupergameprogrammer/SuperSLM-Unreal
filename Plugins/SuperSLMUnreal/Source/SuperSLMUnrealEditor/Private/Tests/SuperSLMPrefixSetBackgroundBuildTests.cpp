@@ -44,6 +44,7 @@
 #include "SuperSLMPrefixSet.h"
 #include "SuperSLMPrefixSetEditor.h"
 #include "SuperSLMPrefixSetTools.h"
+#include "UObject/Package.h"
 
 using namespace SuperSLMPrefixCacheFixtures;
 

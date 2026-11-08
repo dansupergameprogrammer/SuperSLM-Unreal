@@ -23,6 +23,7 @@
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/UObjectGlobals.h"
 #include "Widgets/Notifications/SNotificationList.h"
+#include "Modules/ModuleManager.h"
 
 #define LOCTEXT_NAMESPACE "SuperSLMPrefixSetEditor"
 

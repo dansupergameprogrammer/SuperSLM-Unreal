@@ -40,6 +40,7 @@
 #include "SuperSLMSchedulingTestAccess.h"
 #include "SuperSLMSubsystem.h"
 #include "Tests/AutomationCommon.h"
+#include "Misc/ScopeLock.h"
 
 using namespace SuperSLML2S1Fixtures;
 

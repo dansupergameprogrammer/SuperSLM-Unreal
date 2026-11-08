@@ -7,6 +7,8 @@
 #include "RHIGlobals.h"
 #include "HAL/PlatformTime.h"
 #include "SuperSLMLog.h"
+#include "Misc/ScopeExit.h"
+#include "Misc/ScopeLock.h"
 
 using namespace SuperSLMCore;
 

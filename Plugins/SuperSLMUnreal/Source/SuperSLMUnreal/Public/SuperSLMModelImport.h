@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "SuperSLMImportDiagnostic.h"
 #include "Templates/SharedPointer.h"
+#include "UObject/ObjectMacros.h"
 
 class FSuperSLMArtifactBytes;
 class USuperSLMModel;

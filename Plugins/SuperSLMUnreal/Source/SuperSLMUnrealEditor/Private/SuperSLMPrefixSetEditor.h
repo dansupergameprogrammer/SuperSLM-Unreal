@@ -22,6 +22,8 @@
 #include "Containers/Ticker.h"
 #include "SuperSLMPrefixSetTools.h"
 #include "UObject/StrongObjectPtr.h"
+#include "Engine/GameInstance.h"
+#include "UObject/WeakObjectPtr.h"
 
 class SNotificationItem;
 class UGameInstance;

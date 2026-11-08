@@ -8,7 +8,8 @@ the game thread, and gives the same answer to the same prompt every time.
 It needs no server, API key or internet connection. The model ships with your game as an Unreal
 asset, and the plugin schedules its work around your frame.
 
-> **Status: 1.5.1.** Released; built and tested on Windows x64. 1.5.1 gives the GPU backend's first launch after
+> **Status: 1.5.2.** Released; built and tested on Windows x64. 1.5.2 reads prompts faster on Windows CPUs with
+> AVX-512 and builds with shared precompiled headers off. 1.5.1 gives the GPU backend's first launch after
 > an install the time it needs to build its shaders. 1.5 moved to SuperSLM 1.19, added JSON arrays
 > to schemas, and made a schema-bound generation that finishes its JSON document end cleanly: it completes, and
 > `GetLastDecodeOutcome` reads `ESuperSLMDecodeOutcome::SchemaComplete`. 1.4 added reading prompts on the GPU several tokens

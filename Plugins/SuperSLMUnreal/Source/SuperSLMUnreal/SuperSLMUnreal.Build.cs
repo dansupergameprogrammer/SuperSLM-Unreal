@@ -129,6 +129,10 @@ public class SuperSLMUnreal : ModuleRules
 		// version, read from the .uplugin descriptor so the report cannot drift from it.
 		string PluginVersion = ReadPluginVersionName();
 		PrivateDefinitions.Add("SUPERSLM_PLUGIN_VERSION=\"" + PluginVersion + "\"");
+		// The vendored engine's fast AVX-512 kernels on MSVC (SuperSLM's default from its next release; executed and
+		// digest-matched under MSVC 19.44 on an i7-1165G7, 2026-11-05). Set either to 0 to fall back to the old code.
+		PrivateDefinitions.Add("SUPERSLM_TILED_AVX512_MSVC=1");
+		PrivateDefinitions.Add("SUPERSLM_SITES_AVX512_MSVC=1");
 
 		// Plugin paging plan §3.9 (step K2): the page ledger core's test hooks
 		// (Private/Core/SuperSLMPageLedgerCore.h) follow the automation-test switch, so

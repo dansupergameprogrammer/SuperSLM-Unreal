@@ -4,6 +4,28 @@ All notable changes to SuperSLM-Unreal are recorded here. Versions follow the `V
 `Plugins/SuperSLMUnreal/SuperSLMUnreal.uplugin`. The plugin versions independently of SuperSLM; each entry
 names the SuperSLM release it vendors.
 
+## 1.5.2 - 2026-11-07
+
+**Vendored SuperSLM:** `v1.19.0` (`92ab95b760fdb6f24a27474c2a0e0f5f6be85568`), unchanged. Saves and cached prefixes from
+1.5.x stay valid.
+
+### Changed
+
+- **Faster on Windows machines with AVX-512.** The plugin now builds the vendored engine with
+  `SUPERSLM_TILED_AVX512_MSVC=1` and `SUPERSLM_SITES_AVX512_MSVC=1`, the fast AVX-512 prompt-reading and attention
+  kernels that SuperSLM 1.19.1 turns on by default. MSVC builds had kept them on slower code until they had run on
+  real AVX-512 hardware; SuperSLM's full suite has now passed that way, with the same digest as Linux. CPUs with
+  AVX-512 (Intel 11th-generation Core, Xeon, AMD Zen 4 and later) read prompts faster; tokens, saves and cached
+  prefixes are unchanged. AVX2-only CPUs run the same code as before. The engine stays at `v1.19.0`, so 1.5.x saves
+  stay valid.
+
+### Fixed
+
+- **The plugin builds with shared precompiled headers off.** A project that sets `bUseSharedPCHs = false` (often to
+  cut its own build times) failed to compile the plugin, because several files leaned on the shared precompiled
+  header for `ON_SCOPE_EXIT`, `EObjectFlags`, `FAssetData`, `UGameInstance`, `FWeakObjectPtr` and `UPackage`. Each
+  file now includes the engine header that declares what it uses. No behavior changes.
+
 ## 1.5.1 - 2026-11-04
 
 **Vendored SuperSLM:** `v1.19.0` (`92ab95b760fdb6f24a27474c2a0e0f5f6be85568`), unchanged. Saves and cached prefixes from
