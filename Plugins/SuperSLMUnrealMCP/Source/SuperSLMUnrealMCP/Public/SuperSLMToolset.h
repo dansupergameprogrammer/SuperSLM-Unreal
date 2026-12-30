@@ -6,7 +6,7 @@
 
 #include "SuperSLMToolset.generated.h"
 
-class UToolCallAsyncResultString;
+class UAsyncFunctionResultString;
 
 // Maintainer notes, kept out of the class tooltip: the toolset follows SuperFAISSUnrealMCP's
 // shape (a UCLASS of reflected AICallable statics). Do not wrap it in a custom #if:
@@ -40,7 +40,7 @@ class UToolCallAsyncResultString;
  *
  * Threads. The ToolsetRegistry calls every tool on the game thread. InspectSequence answers
  * synchronously: it reads live runtime state that belongs to the game thread and does no I/O. Every
- * other tool returns a pending UToolCallAsyncResultString at once and never waits on the game
+ * other tool returns a pending UAsyncFunctionResultString at once and never waits on the game
  * thread. Its result is completed later, on the game thread: with SetValue and the JSON the tool
  * describes on success, and with SetError and a message on failure.
  */
@@ -59,7 +59,7 @@ public:
 	 * Sequence Lifecycle Budget. Results are cached per model. Read-only.
 	 */
 	UFUNCTION(meta = (AICallable), Category = "SuperSLM")
-	static UToolCallAsyncResultString* DescribeModel(const FString& ModelPath);
+	static UAsyncFunctionResultString* DescribeModel(const FString& ModelPath);
 
 	/**
 	 * The conversion pre-check over a local HuggingFace-snapshot checkpoint directory, before any
@@ -68,7 +68,7 @@ public:
 	 * machine's measured adopt-to-reset ratio. It never runs the converter. Read-only.
 	 */
 	UFUNCTION(meta = (AICallable), Category = "SuperSLM")
-	static UToolCallAsyncResultString* RunPreCheck(const FString& CheckpointDir, int64 RequestedContextCap,
+	static UAsyncFunctionResultString* RunPreCheck(const FString& CheckpointDir, int64 RequestedContextCap,
 		double SequenceLifecycleBudgetMs);
 
 	/**
@@ -85,7 +85,7 @@ public:
 	 * digests and whether they changed. Verdicts are not reported. Read-only.
 	 */
 	UFUNCTION(meta = (AICallable), Category = "SuperSLM")
-	static UToolCallAsyncResultString* ReportCalibration(const FString& ModelPath);
+	static UAsyncFunctionResultString* ReportCalibration(const FString& ModelPath);
 
 	/**
 	 * Runs one schema-constrained inference of Prompt against ModelPath with SchemaName, which must
@@ -98,7 +98,7 @@ public:
 	 * row. Decoding is greedy, so a re-run gives the same row. Completes with the row and its name.
 	 */
 	UFUNCTION(meta = (AICallable), Category = "SuperSLM")
-	static UToolCallAsyncResultString* RunConstrainedInference(const FString& ModelPath, const FString& SchemaName,
+	static UAsyncFunctionResultString* RunConstrainedInference(const FString& ModelPath, const FString& SchemaName,
 		const FString& Prompt, const FString& DataTablePath);
 
 	/**
@@ -106,7 +106,7 @@ public:
 	 * undo step. Every result is validated before any row is written. A repeated prompt is refused.
 	 */
 	UFUNCTION(meta = (AICallable), Category = "SuperSLM")
-	static UToolCallAsyncResultString* RunConstrainedInferenceBatch(const FString& ModelPath, const FString& SchemaName,
+	static UAsyncFunctionResultString* RunConstrainedInferenceBatch(const FString& ModelPath, const FString& SchemaName,
 		const TArray<FString>& Prompts, const FString& DataTablePath);
 
 	/**
@@ -120,6 +120,6 @@ public:
 	 * target must be different tables. A source of more than 64 rows is refused.
 	 */
 	UFUNCTION(meta = (AICallable), Category = "SuperSLM")
-	static UToolCallAsyncResultString* RunConstrainedInferenceOverDataTable(const FString& ModelPath, const FString& SchemaName,
+	static UAsyncFunctionResultString* RunConstrainedInferenceOverDataTable(const FString& ModelPath, const FString& SchemaName,
 		const FString& Prompt, const FString& SourceDataTablePath, const FString& SourceColumn, const FString& DataTablePath);
 };

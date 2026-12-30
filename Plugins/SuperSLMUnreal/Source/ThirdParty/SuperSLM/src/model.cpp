@@ -473,6 +473,40 @@ SslmModelStatus ValidateAmplifyingFoldBaseHash(const std::array<uint8_t, kIntegr
 }
 
 
+// BaseOrigin / ORG1 (1.20.0, D-SLM8601; layout in model.h). Every read is gated by the exact-size
+// check, which the count bound makes overflow-free (count <= 16).
+bool ParseBaseOrigin(const uint8_t* data, uint64_t byte_size, SslmBaseOrigin& out, const char** why) noexcept {
+	out = SslmBaseOrigin{};
+	const auto fail = [&](const char* reason) {
+		out = SslmBaseOrigin{};
+		if (why) *why = reason;
+		return false;
+	};
+	if (!data || byte_size < kBaseOriginHeaderBytes) return fail("BaseOrigin is shorter than its 16-byte header");
+	if (std::memcmp(data, kBaseOriginMagic, 4) != 0) return fail("BaseOrigin magic is not ORG1");
+	const auto u32 = [&](size_t at) {
+		return static_cast<uint32_t>(data[at]) | (static_cast<uint32_t>(data[at + 1]) << 8) |
+		       (static_cast<uint32_t>(data[at + 2]) << 16) | (static_cast<uint32_t>(data[at + 3]) << 24);
+	};
+	if (u32(4) != kBaseOriginVersion) return fail("unsupported BaseOrigin version");
+	const uint32_t count = u32(8);
+	if (count == 0 || count > kBaseOriginMaxAncestors) return fail("BaseOrigin count is not 1..16");
+	if (u32(12) != 0) return fail("BaseOrigin reserved word is not zero");
+	if (byte_size != kBaseOriginHeaderBytes + static_cast<uint64_t>(kIntegrityHashBytes) * count) {
+		return fail("BaseOrigin size is not 16 + 32 x count");
+	}
+	for (uint32_t i = 0; i < count; ++i) {
+		std::memcpy(out.ancestors[i].data(), data + kBaseOriginHeaderBytes + static_cast<size_t>(i) * kIntegrityHashBytes,
+		            kIntegrityHashBytes);
+		for (uint32_t j = 0; j < i; ++j) {
+			if (out.ancestors[j] == out.ancestors[i]) return fail("BaseOrigin lists a hash twice");
+		}
+	}
+	out.count = count;
+	return true;
+}
+
+
 // S-HARDEN-7 (design Sec3.1): the *Impl bodies below need private access to
 // their class (out.tensors_, out.entries_, out.backing_), which a free
 // function cannot have. Each Access struct is the sole friend of its class

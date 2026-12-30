@@ -99,7 +99,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "SuperSLM")
 	static TArray<int32> GetGeneratedTokens(const USuperSLMSubsystem* Subsystem, const FSuperSLMSequenceBP& Sequence);
 
-	/** The outcome of the sequence's most recent decode step. On a Faulted sequence it names only a schema dead end or a released sequence, and reads Generating for every other fault; the fault's reason is in the log (LogSuperSLM, "Sequence N faulted: ..."). */
+	/** The outcome of the sequence's most recent decode step. A schema-bound generation whose output is complete ends Complete with Schema Complete here. On a Faulted sequence it names only a schema dead end (the schema allowed no next token before the output was complete) or a released sequence, and reads Generating for every other fault; the fault's reason is in the log (LogSuperSLM, "Sequence N faulted: ..."). */
 	UFUNCTION(BlueprintCallable, Category = "SuperSLM")
 	static ESuperSLMDecodeOutcomeBP GetLastDecodeOutcome(const USuperSLMSubsystem* Subsystem, const FSuperSLMSequenceBP& Sequence);
 

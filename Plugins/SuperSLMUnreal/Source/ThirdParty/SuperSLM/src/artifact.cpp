@@ -31,8 +31,8 @@ bool IsKnownSectionType(uint32_t type) noexcept {
 	// compiled extent, which the FP-free scan's byte-accounting law cannot fully
 	// account for (design Sec4.1) -- this was one of the two symbols that REFUSEd
 	// the real build (`artifact.obj`, D-SLM4982/D-SLM4988). An equality-comparison
-	// chain has no equivalent codegen risk and is behaviourally identical: same
-	// twenty-one known types return true, everything else returns false.
+	// chain has no equivalent codegen risk and is behaviourally identical: every
+	// SslmSectionType enumerator returns true, everything else returns false.
 	const auto t = static_cast<SslmSectionType>(type);
 	if (t == SslmSectionType::Config) return true;
 	if (t == SslmSectionType::Provenance) return true;
@@ -56,6 +56,7 @@ bool IsKnownSectionType(uint32_t type) noexcept {
 	if (t == SslmSectionType::UFoldScales) return true;
 	if (t == SslmSectionType::DampedGreedyConstants) return true;
 	if (t == SslmSectionType::QkChannelTable) return true;
+	if (t == SslmSectionType::BaseOrigin) return true;
 	return false;
 }
 
@@ -67,17 +68,17 @@ SslmDtype ExpectedDtype(uint32_t type) noexcept {
 	// seven section types return their own named dtype, every other type
 	// (including every unknown type) returns Raw.
 	//
-	// T-2371 (Brunel), D-SLM5017/D-SLM5021: the original switch named all
-	// twenty-one SslmSectionType enumerators as case labels (the fourteen
-	// Raw-mapped ones grouped under a shared `return`), with no default --
+	// T-2371 (Brunel), D-SLM5017/D-SLM5021: the original switch named
+	// every SslmSectionType enumerator as a case label (the Raw-mapped
+	// ones grouped under a shared `return`), with no default --
 	// which is what made it exhaustive and gave it a live -Wswitch guard.
 	// The first restructuring pass (T-2367) kept that grouping's OUTPUT
-	// correct but dropped fourteen of the twenty-one enumerators from the
+	// correct but dropped the Raw-mapped enumerators from the
 	// text entirely, relying on an implicit "everything else is Raw"
 	// fallthrough -- textually indistinguishable from having never
-	// considered those fourteen types at all. This pass restores every
-	// enumerator as an explicit comparison (same twenty-one total, same
-	// output for every input) so a header gaining a twenty-second
+	// considered those types at all. This function names every
+	// enumerator as an explicit comparison (the same
+	// output for every input) so a header gaining an
 	// enumerator with no arm here is a fact this function's own body no
 	// longer states by omission -- it is a set this function's own body no
 	// longer contains, checkable by
@@ -117,7 +118,9 @@ SslmDtype ExpectedDtype(uint32_t type) noexcept {
 	if (t == SslmSectionType::CalibrationBand) return SslmDtype::Raw;
 	if (t == SslmSectionType::DampedGreedyConstants) return SslmDtype::Raw;
 	if (t == SslmSectionType::QkChannelTable) return SslmDtype::Int64;
-	// Every value outside the twenty-one enumerators above (including any
+	// BaseOrigin is ORG1, a fixed binary header and 32-byte hashes (1.20.0).
+	if (t == SslmSectionType::BaseOrigin) return SslmDtype::Raw;
+	// Every value outside the enumerators above (including any
 	// value not yet assigned to an enumerator) -- callers gate on
 	// IsKnownSectionType first.
 	return SslmDtype::Raw;

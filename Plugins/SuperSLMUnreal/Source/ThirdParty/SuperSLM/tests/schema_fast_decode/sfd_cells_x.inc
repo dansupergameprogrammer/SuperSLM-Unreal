@@ -2628,7 +2628,8 @@ void Cell_X_9_1() {
 // ordinal in the verb list; the status list's entry count equals the base this
 // line builds on: main's 30 plus the merged precached-prefixes line's SSLM_RESTORE_PRODUCER_MISMATCH, 31, plus the
 // two GPU names rev 1.4 §7.3 appends, SSLM_GPU_FORCED_TABLE_ABSENT at 31 and
-// SSLM_GPU_CONTEXT_CAP_EXCEEDED at 32: 33 entries (as 9.2).
+// SSLM_GPU_CONTEXT_CAP_EXCEEDED at 32: 33 entries, plus 1.20.0's
+// SSLM_RESTORE_PARENT_MISMATCH at 33: 34 entries (as 9.2).
 // J1 and J1-X ship together as 1.15.0, so this cell checks no version; 9.2's receipt reads it at the release commit
 // (plan rev 1.3.7, section 17.13).
 void Cell_X_9_2() {
@@ -2640,7 +2641,8 @@ void Cell_X_9_2() {
 	          "[9.X2] sslm_abi.h does not define sslm_jump_options and sslm_jump_mode");
 	CHECK_MSG(inc.find("const sslm_jump_options* opts") != std::string::npos,
 	          "[9.X2] sslm_abi_functions.inc's verb does not take the options pointer");
-	// The ordinal: the verb's line in c_abi_verbs.txt (J1 put it at line 46, after sslm_seq_forced_tokens).
+	// The ordinal: the verb's line in c_abi_verbs.txt (J1 put it at line 46, after sslm_seq_forced_tokens;
+	// 1.20.0's sslm_prefix_assemble and sslm_prefix_save_delta sort before it: 48).
 	size_t line = 0, at = 0, found = 0;
 	for (size_t i = 0; i <= verbs.size(); ++i)
 		if (i == verbs.size() || verbs[i] == '\n') {
@@ -2648,13 +2650,14 @@ void Cell_X_9_2() {
 			if (verbs.compare(at, i - at, "sslm_seq_jump_forward") == 0) found = line;
 			at = i + 1;
 		}
-	CHECK_MSG(found == 46, "[9.X2] sslm_seq_jump_forward is at line %zu of c_abi_verbs.txt; J1 put it at 46", found);
+	CHECK_MSG(found == 48, "[9.X2] sslm_seq_jump_forward is at line %zu of c_abi_verbs.txt; 1.20.0 has it at 48", found);
 	int n = 0;
 #define SFD_X_COUNT_STATUS(name) ++n;
 	SSLM_STATUS_ENUM_LIST(SFD_X_COUNT_STATUS)
 #undef SFD_X_COUNT_STATUS
-	CHECK_MSG(n == 33, "[9.X2] the status list has %d entries; main plus precached prefixes plus the two GPU "
-	          "skip-ahead names has 33", n);
+	// 1.20.0 appends SSLM_RESTORE_PARENT_MISMATCH (delta prefix saves): 34.
+	CHECK_MSG(n == 34, "[9.X2] the status list has %d entries; main plus precached prefixes, the two GPU "
+	          "skip-ahead names and delta saves has 34", n);
 }
 
 // ==========================================================================================================

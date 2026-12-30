@@ -197,8 +197,8 @@ Rules the surface keeps:
   restore that runs out of GPU memory reads `OutOfMemory`, and may be retried.
 - A fault's reason is logged, not returned: a `LogSuperSLM` warning `Sequence N faulted:
   <reason>` (`GPU sequence N faulted: <reason>` on the GPU). `GetLastDecodeOutcome` on a faulted
-  sequence names only `SchemaDeadEnd` or `SequenceNoLongerValid`, and reads `Generating` for
-  every other fault; on the GPU, `GetLastFaultReason` says whether the fault is recoverable
+  sequence names only `SchemaDeadEnd` (the schema allowed no next token before the output was
+  complete) or `SequenceNoLongerValid`, and reads `Generating` for every other fault; on the GPU, `GetLastFaultReason` says whether the fault is recoverable
   (`RecoverablePerSequenceRejection`) or the device was lost (`TerminalDeviceLost`).
 - **A sequence runs one generation at a time, on both backends.** A generation request is refused
   at the call, by name, unless the sequence will be Idle when its turn comes: Idle with nothing
@@ -230,8 +230,11 @@ Rules the surface keeps:
   sequence that is not generating (on the GPU, `SetLayersPerSlice`) is refused until a reset
   requested mid-run has taken effect: to reset, set the slice and begin, drive the reset's handle
   to resolution before setting the slice.
-- A schema dead end (no token the schema allows) ends the generation with its own outcome rather
-  than producing text outside the schema.
+- A schema that allows no next token ends the generation with its own outcome rather than
+  producing text outside the schema. This is how a schema-bound generation normally ends: when
+  the output is complete there, the phase is *Complete*, the outcome is *Schema Complete* and
+  nothing is logged. A dead end met before the output is complete leaves the phase *Faulted*,
+  with the outcome *Schema Dead End*.
 
 ## Threading
 

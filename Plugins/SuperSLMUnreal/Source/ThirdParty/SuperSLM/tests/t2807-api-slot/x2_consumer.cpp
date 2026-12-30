@@ -2,7 +2,7 @@
 // C ABI by the T-2823 fold). Compiled with /DSUPERSLM_API=__declspec(dllimport) and linked against
 // sslm_engine.dll's import library ONLY, so every engine symbol it calls must cross the DLL boundary. It calls
 // every symbol of X2's expected set at least once and nothing else from the engine -- the 25 C++ entries of
-// consumed_symbols.txt and the 55 C verbs of c_abi_verbs.txt, 80 since v1.15.0: build_x2.ps1 checks that this
+// consumed_symbols.txt and the 57 C verbs of c_abi_verbs.txt, 82 since v1.20.0: build_x2.ps1 checks that this
 // DLL's import table from sslm_engine.dll EQUALS that set, so a call silently dropped here fails X2 (the
 // harness mutant, /DX2_DROP_CHUNK_BATCHED, proves it).
 //
@@ -228,6 +228,13 @@ extern "C" __declspec(dllexport) int x2_run() {
 		sz = 17;
 		X2_CHECK(sslm_prefix_save(p, buf, &sz) == SSLM_INVALID_ARGUMENT && sz == 17,
 		         "sslm_prefix_save rejects null prefix without writing the size");
+		// 1.20.0 delta prefix saves: both verbs refuse null arguments before reading anything.
+		sz = 17;
+		X2_CHECK(sslm_prefix_save_delta(p, buf, &sz) == SSLM_INVALID_ARGUMENT && sz == 17,
+		         "sslm_prefix_save_delta rejects null prefix without writing the size");
+		sz = 17;
+		X2_CHECK(sslm_prefix_assemble(nullptr, 0, nullptr, 0, buf, &sz) == SSLM_INVALID_ARGUMENT && sz == 17,
+		         "sslm_prefix_assemble rejects null inputs without writing the size");
 		p = reinterpret_cast<sslm_prefix>(static_cast<uintptr_t>(1));
 		uint32_t prefix_shared = 17;
 		X2_CHECK(sslm_prefix_restore(m, &kp, buf, sizeof buf, nullptr, &p, &prefix_shared) == SSLM_INVALID_ARGUMENT &&

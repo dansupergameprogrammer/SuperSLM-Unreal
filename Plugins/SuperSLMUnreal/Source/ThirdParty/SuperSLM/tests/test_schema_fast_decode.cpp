@@ -3895,14 +3895,16 @@ void Cell_9_2() {
 	// builds on, and the existing ordinals are unchanged. That base is main's 30 plus the one status the
 	// merged precached-prefixes line appends (SSLM_RESTORE_PRODUCER_MISMATCH, ordinal 30): 31. The CPU's
 	// schema fast-decode still adds none. Rev 1.4 §7.3 (G1-F) appends the two GPU statuses to the same list
-	// (SSLM_GPU_FORCED_TABLE_ABSENT 31, SSLM_GPU_CONTEXT_CAP_EXCEEDED 32), names no CPU call returns: 33.
+	// (SSLM_GPU_FORCED_TABLE_ABSENT 31, SSLM_GPU_CONTEXT_CAP_EXCEEDED 32), names no CPU call returns: 33. 1.20.0's delta
+	// saves append SSLM_RESTORE_PARENT_MISMATCH at 33: 34.
 	{
 		int n = 0;
 #define SFD_COUNT_STATUS(name) ++n;
 		SSLM_STATUS_ENUM_LIST(SFD_COUNT_STATUS)
 #undef SFD_COUNT_STATUS
-		CHECK_MSG(n == 33, "[9.2] the status list has %d entries; main plus precached prefixes plus the two GPU "
-		          "skip-ahead names has 33", n);
+		// 1.20.0 appends SSLM_RESTORE_PARENT_MISMATCH (delta prefix saves): 34. Schema fast-decode still adds none.
+		CHECK_MSG(n == 34, "[9.2] the status list has %d entries; main plus precached prefixes, the two GPU "
+		          "skip-ahead names and delta saves has 34", n);
 	}
 	CHECK_MSG(static_cast<int>(SSLM_RESTORE_PRODUCER_MISMATCH) == 30, "[9.2] the precache status ordinal moved");
 	CHECK_MSG(static_cast<int>(SSLM_GPU_FORCED_TABLE_ABSENT) == 31 && static_cast<int>(SSLM_GPU_CONTEXT_CAP_EXCEEDED) == 32,

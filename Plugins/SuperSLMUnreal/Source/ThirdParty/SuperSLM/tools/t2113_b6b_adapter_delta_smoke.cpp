@@ -240,6 +240,9 @@ int main(int argc, char** argv) {
 	base_geom.kv_hidden_size = static_cast<uint64_t>(num_kv_heads) * head_dim;
 	base_geom.q_width = static_cast<uint64_t>(num_heads) * head_dim;  // T-2509
 	base_geom.base_artifact_hash = view.RawIntegrityHash();
+	// The base's origin record, so the adapter loads on a base that gained sections (1.20.0), as
+	// it does through sslm_gpu_adapter_map below.
+	CHECK(view.ReadBaseOrigin(base_geom.base_origin), "the base's BaseOrigin section is malformed");
 	superslm_adapter::AdapterHandle cpu_adapter;
 	const superslm_adapter::AdapterLoadStatus adapter_load_st =
 	    superslm_adapter::LoadAdapterArtifact(adapter_path, base_geom, cpu_adapter, &err);

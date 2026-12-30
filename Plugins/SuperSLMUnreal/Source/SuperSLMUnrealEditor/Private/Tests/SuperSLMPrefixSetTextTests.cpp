@@ -185,9 +185,9 @@ namespace SuperSLMPrefixSetTextTests
 		FProperty* Leaf = FindFProperty<FProperty>(FSuperSLMPrefixSetEntry::StaticStruct(), Property);
 		FPropertyChangedEvent Event(Leaf, EPropertyChangeType::ValueSet);
 		Event.SetActiveMemberProperty(EntriesProp);
-		TArray<TMap<FString, int32>> Indices;
+		TArray<TMap<FPropertyChangeEventContainerKey, int32>> Indices;
 		Indices.AddDefaulted();
-		Indices[0].Add(EntriesProp->GetName(), Index);
+		Indices[0].Add(EntriesProp, Index);
 		Event.SetArrayIndexPerObject(Indices);
 		Event.ObjectIteratorIndex = 0;
 		Set.PostEditChangeProperty(Event);

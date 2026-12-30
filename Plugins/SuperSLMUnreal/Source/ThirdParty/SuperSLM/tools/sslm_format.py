@@ -58,6 +58,12 @@ class SectionType:
     U_FOLD_SCALES = 41
     DAMPED_GREEDY_CONSTANTS = 42
     QK_CHANNEL_TABLE = 43
+    # 1.20.0 (D-SLM8601): the base origin record, ORG1 -- the integrity hashes of the files an
+    # artifact was derived from by adding sections, oldest first (docs/sslm_format.md "Base origin record").
+    # Written by the tools that copy a base's sections and leave its weights as they are: the attach
+    # tools (sslm_attach_tokenizer.py, sslm_attach_schema.py) and the two fixture builders that
+    # add a section to a base (sections_for_derived_file below).
+    BASE_ORIGIN = 44
 
 
 class Dtype:
@@ -198,6 +204,150 @@ def read_header(path):
     return {"version": version, "flags": flags, "file_bytes": file_bytes,
            "integrity_hash": integrity_hash,
            "sections": sections, "data": data}
+
+
+# --- BaseOrigin / ORG1 (1.20.0, D-SLM8601) -- mirrors include/superslm/model.h's ParseBaseOrigin ---
+
+BASE_ORIGIN_MAGIC = b"ORG1"
+BASE_ORIGIN_VERSION = 1
+BASE_ORIGIN_MAX_ANCESTORS = 16
+BASE_ORIGIN_HEADER_BYTES = 16
+
+
+def serialize_base_origin(hashes):
+    """The ORG1 payload listing `hashes` (32-byte integrity hashes, oldest first)."""
+    hashes = [bytes(h) for h in hashes]
+    if not 1 <= len(hashes) <= BASE_ORIGIN_MAX_ANCESTORS:
+        raise ValueError(f"a base origin record lists 1 to {BASE_ORIGIN_MAX_ANCESTORS} hashes, not {len(hashes)}")
+    if any(len(h) != INTEGRITY_HASH_BYTES for h in hashes):
+        raise ValueError("a base origin hash is not 32 bytes")
+    if len(set(hashes)) != len(hashes):
+        raise ValueError("a base origin record lists a hash twice")
+    return (BASE_ORIGIN_MAGIC + struct.pack("<III", BASE_ORIGIN_VERSION, len(hashes), 0) + b"".join(hashes))
+
+
+def parse_base_origin(data):
+    """The hashes an ORG1 payload lists, oldest first. Raises ValueError on everything the runtime
+    refuses: magic, version, a count outside 1..16, a non-zero reserved word, a size other than
+    16 + 32 x count, a hash listed twice."""
+    data = bytes(data)
+    if len(data) < BASE_ORIGIN_HEADER_BYTES:
+        raise ValueError("the base origin record is shorter than its 16-byte header")
+    if data[:4] != BASE_ORIGIN_MAGIC:
+        raise ValueError("the base origin record's magic is not ORG1")
+    version, count, reserved = struct.unpack_from("<III", data, 4)
+    if version != BASE_ORIGIN_VERSION:
+        raise ValueError(f"unsupported base origin record version {version}")
+    if not 1 <= count <= BASE_ORIGIN_MAX_ANCESTORS:
+        raise ValueError(f"the base origin record's count is {count}, not 1 to {BASE_ORIGIN_MAX_ANCESTORS}")
+    if reserved != 0:
+        raise ValueError("the base origin record's reserved word is not zero")
+    if len(data) != BASE_ORIGIN_HEADER_BYTES + INTEGRITY_HASH_BYTES * count:
+        raise ValueError(f"the base origin record is {len(data)} bytes, not 16 + 32 x {count}")
+    hashes = [data[BASE_ORIGIN_HEADER_BYTES + INTEGRITY_HASH_BYTES * i:
+                   BASE_ORIGIN_HEADER_BYTES + INTEGRITY_HASH_BYTES * (i + 1)] for i in range(count)]
+    if len(set(hashes)) != count:
+        raise ValueError("the base origin record lists a hash twice")
+    return hashes
+
+
+def derived_base_origin(base_origin_payloads, base_integrity_hash):
+    """The ORG1 payload for a file derived from a base by adding sections: the base's own list, if
+    it carries a record (`base_origin_payloads`: the payload of each BASE_ORIGIN section of the
+    base, so normally none or one), then the base's integrity hash. Raises ValueError when the
+    base carries more than one record or a malformed one, or when its list is already
+    BASE_ORIGIN_MAX_ANCESTORS long."""
+    payloads = list(base_origin_payloads)
+    if len(payloads) > 1:
+        raise ValueError(f"the base carries {len(payloads)} base origin records, expected at most one")
+    inherited = parse_base_origin(payloads[0]) if payloads else []
+    if len(inherited) >= BASE_ORIGIN_MAX_ANCESTORS:
+        raise ValueError(f"the base's origin record already lists {BASE_ORIGIN_MAX_ANCESTORS} files, the most "
+                         f"a record holds; pass --no-origin to write the output without a record")
+    return serialize_base_origin(inherited + [bytes(base_integrity_hash)])
+
+
+def base_origin_payloads(header):
+    """The payload of each BASE_ORIGIN section of a file read with `read_header`, in table order.
+    Raises ValueError when such a section's descriptor is one the container forbids, so that no
+    loader opens the file: a dtype other than Raw, a non-zero descriptor reserved word, or an
+    element count other than the byte size."""
+    data = header["data"]
+    header_bytes, = struct.unpack_from("<I", data, 8)
+    payloads = []
+    for i, s in enumerate(header["sections"]):
+        if s["type"] != SectionType.BASE_ORIGIN:
+            continue
+        reserved, = struct.unpack_from("<I", data, header_bytes + i * SECTION_DESC_BYTES + 36)
+        if s["dtype"] != Dtype.RAW:
+            raise ValueError(f"the base origin section's dtype is {s['dtype']}, not Raw")
+        if reserved != 0:
+            raise ValueError("the base origin section's descriptor reserved word is not zero")
+        if s["elem_count"] != s["byte_size"]:
+            raise ValueError(f"the base origin section's element count is {s['elem_count']}, not its "
+                             f"byte size {s['byte_size']}")
+        payloads.append(bytes(data[s["offset"]:s["offset"] + s["byte_size"]]))
+    return payloads
+
+
+def check_intact(header):
+    """Raises ValueError unless a file read with `read_header` is the file its header describes: its
+    `file_bytes` is its length, its stored integrity hash is the SHA-256 of its bytes with the hash
+    field zeroed, and no section runs past its end. The stored hash names a file's contents only
+    when this holds, so every tool that lists a base's hash in a base origin record checks it first."""
+    data = header["data"]
+    if header["file_bytes"] != len(data):
+        raise ValueError(f"the header says {header['file_bytes']} bytes, the file has {len(data)}")
+    zeroed = bytearray(data)
+    zeroed[INTEGRITY_HASH_OFFSET:INTEGRITY_HASH_OFFSET + INTEGRITY_HASH_BYTES] = bytes(INTEGRITY_HASH_BYTES)
+    if hashlib.sha256(zeroed).digest() != header["integrity_hash"]:
+        raise ValueError("the stored integrity hash does not match the file's bytes")
+    for s in header["sections"]:
+        if s["offset"] + s["byte_size"] > len(data):
+            raise ValueError(f"a section of type {s['type']} runs past the end of the file")
+
+
+def sections_for_derived_file(header, added, origin=True):
+    """The sections of a file derived from a base (read with `read_header`) by adding `added`: every
+    section of the base except its BASE_ORIGIN one, each as it is (type, dtype, element count,
+    alignment, bytes), then `added`, then, when `origin`, the record `derived_base_origin` gives.
+
+    With `origin`, the base must be intact (`check_intact`): the record lists the base's stored hash,
+    and that hash names the copied bytes only when it matches them. A base with a damaged byte under
+    its old hash is refused, because its record would let an adapter converted against the intact
+    file load on different weights.
+
+    `origin` False writes no record, does not read the base's, and does not check the base: a damaged
+    base is copied and sealed under a new hash, as these tools did before 1.20.0. That output claims
+    no ancestor, so no adapter converted against another file loads on it.
+
+    This is for a tool that keeps every weight-bearing section of the base byte for byte, which is
+    what makes the record true. A tool that changes one writes no record (docs/sslm_format.md,
+    "Base origin record"). Raises ValueError as `check_intact`, `base_origin_payloads` and
+    `derived_base_origin` do."""
+    if origin:
+        check_intact(header)
+    record = derived_base_origin(base_origin_payloads(header), header["integrity_hash"]) if origin else None
+    data = header["data"]
+    sections = [Section(s["type"], bytes(data[s["offset"]:s["offset"] + s["byte_size"]]), dtype=s["dtype"],
+                        elem_count=s["elem_count"], alignment=s["alignment"])
+                for s in header["sections"] if s["type"] != SectionType.BASE_ORIGIN]
+    sections += list(added)
+    if record is not None:
+        sections.append(Section(SectionType.BASE_ORIGIN, record))
+    return sections
+
+
+def old_verifier_hint(verifier_output, refused_input=False):
+    """What to add to a refusal when a verifier's own output shows it was built before 1.20.0: such an
+    sslm_verify refuses the base origin record as an unknown section type. Empty otherwise.
+    `refused_input`: the file refused is the tool's input, a base that already carries the record,
+    so leaving the record out of the output does not help and the advice is to rebuild alone."""
+    if f"unknown section type {SectionType.BASE_ORIGIN}" in verifier_output:
+        hint = (" -- this sslm_verify was built before 1.20.0 and does not know the base origin record "
+                "(section type 44): rebuild it from this tree")
+        return hint if refused_input else hint + ", or pass --no-origin to write a file without the record"
+    return ""
 
 
 def read_section_bytes(path, section_type):

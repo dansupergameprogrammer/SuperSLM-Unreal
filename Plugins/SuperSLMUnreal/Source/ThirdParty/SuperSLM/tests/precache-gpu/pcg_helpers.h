@@ -32,6 +32,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -165,7 +166,7 @@ inline SchemaInfo Schema(const Env& e, size_t index) {
 // The adapter the engine's submission device uses, read here through DXGI the way the harness selects
 // it (SSLM_GPU_ADAPTER_INDEX when set, else the first non-software adapter by high-performance
 // preference): the vendor and device ids a GPU save must carry (plan §3.2).
-inline bool AdapterIds(uint32_t* vendor, uint32_t* device) {
+inline bool SelectedAdapterDesc(DXGI_ADAPTER_DESC1* out) {
 	Microsoft::WRL::ComPtr<IDXGIFactory6> f;
 	if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) return false;
 	const char* env = std::getenv("SSLM_GPU_ADAPTER_INDEX");
@@ -175,8 +176,8 @@ inline bool AdapterIds(uint32_t* vendor, uint32_t* device) {
 	} else {
 		for (UINT i = 0;; ++i) {
 			Microsoft::WRL::ComPtr<IDXGIAdapter1> c;
-			if (f->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&c)) ==
-			    DXGI_ERROR_NOT_FOUND)
+			// Any failure ends the walk (not only DXGI_ERROR_NOT_FOUND): `c` is null after one.
+			if (FAILED(f->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&c))) || !c)
 				break;
 			DXGI_ADAPTER_DESC1 d{};
 			c->GetDesc1(&d);
@@ -186,11 +187,105 @@ inline bool AdapterIds(uint32_t* vendor, uint32_t* device) {
 		}
 	}
 	if (!a) return false;
+	return SUCCEEDED(a->GetDesc1(out));
+}
+inline bool AdapterIds(uint32_t* vendor, uint32_t* device) {
 	DXGI_ADAPTER_DESC1 d{};
-	if (FAILED(a->GetDesc1(&d))) return false;
+	if (!SelectedAdapterDesc(&d)) return false;
 	*vendor = d.VendorId;
 	*device = d.DeviceId;
 	return true;
+}
+// One line naming the adapter a cell runs on (its description, vendor id and device id, and the adapter index
+// when the environment sets one), so a sitting's log says which card it was. Printed only: it counts no check
+// and nothing reads it back.
+inline void PrintAdapter(const char* cell) {
+	const char* env = std::getenv("SSLM_GPU_ADAPTER_INDEX");
+	const std::string index = env && *env ? std::string("SSLM_GPU_ADAPTER_INDEX=") + env : std::string("the default adapter");
+	DXGI_ADAPTER_DESC1 d{};
+	if (!SelectedAdapterDesc(&d)) {
+		std::printf("ADAPTER %s: not read through DXGI (%s)\n", cell, index.c_str());
+	} else {
+		char name[sizeof(d.Description) / sizeof(d.Description[0]) + 1] = {};
+		for (size_t i = 0; i + 1 < sizeof(name) && d.Description[i]; ++i) {
+			name[i] = d.Description[i] >= 0x20 && d.Description[i] < 0x7F ? static_cast<char>(d.Description[i]) : '?';
+		}
+		std::printf("ADAPTER %s: %s, vendor id 0x%04X, device id 0x%04X (%s)\n", cell, name, static_cast<unsigned>(d.VendorId),
+		            static_cast<unsigned>(d.DeviceId), index.c_str());
+	}
+	std::fflush(stdout);
+}
+
+// ---- guard pages, the crash note and the check floor (1.20.0, coverage audit GPU round 2) -----------
+
+// `n` bytes whose last byte is the last byte of a committed page, with a PAGE_NOACCESS page after it: a verb
+// that reads or writes one byte past the buffer dies with an access violation there and then, instead of
+// reading a neighbour's bytes or corrupting the heap unseen. The page size is the system's (GetSystemInfo).
+// `p` is null when the allocation failed (check it).
+struct GuardedBytes {
+	uint8_t* base = nullptr;
+	uint8_t* p = nullptr;
+	size_t n = 0;
+	explicit GuardedBytes(size_t bytes, uint8_t fill = 0) : n(bytes) {
+		SYSTEM_INFO si;
+		GetSystemInfo(&si);
+		const size_t pg = si.dwPageSize;
+		const size_t span = (n == 0 ? 1 : (n + pg - 1) / pg) * pg;
+		base = static_cast<uint8_t*>(VirtualAlloc(nullptr, span + pg, MEM_RESERVE, PAGE_NOACCESS));
+		if (!base || !VirtualAlloc(base, span, MEM_COMMIT, PAGE_READWRITE)) return;
+		p = base + span - n;
+		std::memset(p, fill, n);
+	}
+	explicit GuardedBytes(const std::vector<uint8_t>& blob) : GuardedBytes(blob.size()) {
+		if (p && n) std::memcpy(p, blob.data(), n);
+	}
+	GuardedBytes(const GuardedBytes&) = delete;
+	GuardedBytes& operator=(const GuardedBytes&) = delete;
+	~GuardedBytes() {
+		if (base) VirtualFree(base, 0, MEM_RELEASE);
+	}
+	std::vector<uint8_t> Bytes() const { return p ? std::vector<uint8_t>(p, p + n) : std::vector<uint8_t>{}; }
+};
+
+// What the cell is doing at a guard page, printed if the process dies there. A guard-page kill is an access
+// violation inside the engine, which no CHECK sees; with InstallCrashNote() in main the cell's last line names
+// the buffer, so the crash is attributable from the log alone. The process still exits with the exception code.
+inline char* CrashNoteSlot() {
+	static char note[256] = "";
+	return note;
+}
+struct CrashNote {
+	explicit CrashNote(const std::string& what) { std::snprintf(CrashNoteSlot(), 256, "%s", what.c_str()); }
+	CrashNote(const CrashNote&) = delete;
+	CrashNote& operator=(const CrashNote&) = delete;
+	~CrashNote() { CrashNoteSlot()[0] = 0; }
+};
+inline LONG WINAPI CrashNoteFilter(EXCEPTION_POINTERS* x) {
+	const char* note = CrashNoteSlot();
+	std::printf("CRASH: exception %#lx at %p while: %s\n", static_cast<unsigned long>(x->ExceptionRecord->ExceptionCode),
+	            x->ExceptionRecord->ExceptionAddress, note[0] ? note : "(no guarded buffer in use)");
+	std::fflush(stdout);
+	return EXCEPTION_EXECUTE_HANDLER;
+}
+// The cells run unattended: no critical-error or fault dialog, and std::abort ends the process without the CRT's
+// message box or a fault report (as tests/paged-kv/pkv_engine_child.h sets it), so a run cannot stop on a dialog.
+inline void InstallCrashNote() {
+	// Unbuffered, so a cell killed at the box kit's time limit leaves every line it printed in its log.
+	std::setvbuf(stdout, nullptr, _IONBF, 0);
+	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+#ifdef _MSC_VER
+	_set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
+	SetUnhandledExceptionFilter(CrashNoteFilter);
+}
+
+// The cell's last check, made just before FinishSuite: it reached at least `floor` checks. A cell that loses a
+// leg (an early return that should not be taken, a leg dropped from main, a loop that runs no time) otherwise
+// still says PASS. `floor` is the cell's own named constant: the `checks=` total its summary line prints when
+// every leg runs (this check counted).
+inline void CheckFloor(const char* cell, int floor) {
+	const int reached = GChecks + 1;
+	CHECK_MSG(reached >= floor, "%s reached %d checks, under its floor of %d: a leg did not run", cell, reached, floor);
 }
 
 // ---- the verbs, with out-handles preset to the sentinel --------------------------------------------
@@ -221,22 +316,31 @@ struct RestoredPrefix {
 	SslmGpuPrefixHandle* raw_out = nullptr;  // what the verb left in *out
 	uint32_t shared = 0xFFFFFFFFu;           // *out_shared_pages (a diagnostic: verdicts count by probe)
 };
-inline RestoredPrefix RestorePrefix(Rig& rig, const std::vector<uint8_t>& blob, SslmGpuPrefixHandle* hint = nullptr,
-                                    SslmGpuContext* ctx = nullptr, SslmGpuModelHandle* model = nullptr,
-                                    SslmGpuKvPoolHandle* pool = nullptr) {
+// The restore of the `n` bytes at `blob`, wherever they live (a GuardedBytes, for the guard-page legs).
+inline RestoredPrefix RestorePrefixAt(Rig& rig, const uint8_t* blob, size_t n, SslmGpuPrefixHandle* hint = nullptr,
+                                      SslmGpuContext* ctx = nullptr, SslmGpuModelHandle* model = nullptr,
+                                      SslmGpuKvPoolHandle* pool = nullptr) {
 	RestoredPrefix r;
 	SslmGpuPrefixHandle* out = OutSentinel<SslmGpuPrefixHandle>();
-	r.status = sslm_gpu_prefix_restore(ctx ? ctx : rig.ctx, model ? model : rig.model, pool ? pool : rig.pool,
-	                                   blob.empty() ? nullptr : blob.data(), blob.size(), hint, &out, &r.shared);
+	r.status = sslm_gpu_prefix_restore(ctx ? ctx : rig.ctx, model ? model : rig.model, pool ? pool : rig.pool, blob, n, hint,
+	                                   &out, &r.shared);
 	r.raw_out = out;
 	r.p = rig.Prefix(out);
 	return r;
 }
-// A refusal's shape: the named status and a null out-handle.
+inline RestoredPrefix RestorePrefix(Rig& rig, const std::vector<uint8_t>& blob, SslmGpuPrefixHandle* hint = nullptr,
+                                    SslmGpuContext* ctx = nullptr, SslmGpuModelHandle* model = nullptr,
+                                    SslmGpuKvPoolHandle* pool = nullptr) {
+	return RestorePrefixAt(rig, blob.empty() ? nullptr : blob.data(), blob.size(), hint, ctx, model, pool);
+}
+// A refusal's shape: the named status, a null out-handle, and 0 shared pages reported (gpu_1p0.h, the prefix
+// restore: a refusal leaves `*out_shared_pages` 0; RestorePrefix always passes the slot, preset to 0xFFFFFFFF).
 inline bool Refused(const RestoredPrefix& r, GS want, const std::string& what) {
-	const bool ok = r.status == want && r.raw_out == nullptr;
-	CHECK_MSG(ok, "%s: restore returned %s (want %s), out-handle %s", what.c_str(), Name(r.status), Name(want),
-	          r.raw_out == nullptr ? "null" : (r.raw_out == OutSentinel<SslmGpuPrefixHandle>() ? "untouched" : "set"));
+	const bool ok = r.status == want && r.raw_out == nullptr && r.shared == 0;
+	CHECK_MSG(ok, "%s: restore returned %s (want %s), out-handle %s, %u shared pages reported (want 0)", what.c_str(),
+	          Name(r.status), Name(want),
+	          r.raw_out == nullptr ? "null" : (r.raw_out == OutSentinel<SslmGpuPrefixHandle>() ? "untouched" : "set"),
+	          r.shared);
 	return ok;
 }
 

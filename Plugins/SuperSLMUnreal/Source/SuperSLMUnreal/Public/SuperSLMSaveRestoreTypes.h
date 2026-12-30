@@ -93,7 +93,8 @@ enum class ESuperSLMRestoreResult : uint8
 	// restored, which gives a new sequence (a restore never clears the faulted one). A request
 	// refused at the call gets no handle, so it never reads this. Requiring a reset after every
 	// fault is the plugin's own rule: Layer 1 requires one only after an allocation failure
-	// (gpu_1p0.h:233-237), and lets a SchemaDeadEnd be retried (gpu_1p0.h:564-579).
+	// (gpu_1p0.h:233-237), and lets a SchemaDeadEnd be retried (gpu_1p0.h:564-579). A schema's
+	// end met with the walk accepting is not a fault: that sequence is Complete (SchemaComplete).
 	ResetRequired,
 
 	// GPU restore: Layer 1 ran out of GPU memory (SSLM_GPU_ALLOCATION_FAILED); the save is intact

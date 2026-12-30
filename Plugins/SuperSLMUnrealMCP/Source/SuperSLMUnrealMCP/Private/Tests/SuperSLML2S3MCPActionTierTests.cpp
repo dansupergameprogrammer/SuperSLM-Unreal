@@ -6,7 +6,7 @@
 // (unknown model, schema or checkpoint, empty batch, an open editor transaction, a source that is
 // also the target) is a named error that writes nothing.
 //
-// Asynchronous tools. Each tool returns a pending UToolCallAsyncResultString and completes it on a
+// Asynchronous tools. Each tool returns a pending UAsyncFunctionResultString and completes it on a
 // later frame, so each cell is a chain of latent commands and never waits inside one call:
 // - a command starts a tool and holds its result (TStrongObjectPtr);
 // - the next command returns false every frame until bIsComplete, then records Value and Error;
@@ -44,7 +44,7 @@
 #include "SuperSLMModelImport.h"
 #include "SuperSLMModelInspector.h"
 #include "SuperSLMToolset.h"
-#include "ToolsetRegistry/ToolCallAsyncResultString.h"
+#include "AsyncFunctionResult/AsyncFunctionResultString.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
@@ -219,7 +219,7 @@ namespace
 	// One awaited tool call. Value and Error are meaningful only when bCompleted.
 	struct FAwaitedTool
 	{
-		TStrongObjectPtr<UToolCallAsyncResultString> Pending;
+		TStrongObjectPtr<UAsyncFunctionResultString> Pending;
 		double DeadlineSeconds = 0.0;
 		bool bCompleted = false;
 		FString Value;
@@ -232,11 +232,11 @@ namespace
 	// name and leaves bCompleted false. Whether an Error is a failure is the caller's to say
 	// (ExpectToolSuccess / ExpectToolError).
 	void EnqueueToolAwait(FAutomationTestBase* Test, const FString& Label,
-		TFunction<UToolCallAsyncResultString*()> Start, TSharedRef<FAwaitedTool> Out, double TimeoutSeconds)
+		TFunction<UAsyncFunctionResultString*()> Start, TSharedRef<FAwaitedTool> Out, double TimeoutSeconds)
 	{
 		ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([Test, Label, Start, Out, TimeoutSeconds]()
 		{
-			UToolCallAsyncResultString* Result = Start();
+			UAsyncFunctionResultString* Result = Start();
 			if (Result == nullptr)
 			{
 				Test->AddError(FString::Printf(TEXT("%s: the tool returned no result object"), *Label));

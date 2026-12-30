@@ -10,7 +10,23 @@ byte format (Claude/Vitruvius/t2119-g5-constrained-decoding-design-2026-08-16.md
 repo), and writes ONE new `.sslm` carrying the original sections plus the new one -- the same
 `sslm_format.write_artifact` every other converter tool already calls.
 
-Usage: python t2132_build_g5_fixture.py --base <existing.sslm> --ckpt <hf-ckpt-dir> --out <out.sslm>
+The output also carries a base origin record (1.20.0; docs/sslm_format.md, "Base origin record"): the base's
+own list if it has one, then the base's integrity hash, written last, because no weight-bearing section of
+the base changes. An adapter converted against the base then loads on the output. `--no-origin` writes no
+record and drops an inherited one, for a file that must load on an engine before 1.20.0.
+
+When it writes the record, the tool refuses a base whose stored integrity hash does not match its bytes, or
+whose header length is not the file's: the record would list a hash that names other contents, and an adapter
+converted against the intact file would load on the damaged weights. With `--no-origin` the base is not
+checked: its bytes are copied and sealed under a new hash, as before 1.20.0, and the output lists no ancestor.
+
+The pinned fixture `t2132_g5_fixture_1p5b.sslm` (file SHA-256 078df885...a019, which
+tests/t2791-gpu-prefill-read-red-suite/make_g5an_fixture.py and cell_schema_guard_status.cpp require, and
+run_red_suite.bat and tests/te425-gpu-alloc-status-red-suite/te425_cells.cpp cite) has no record. The default
+output has one more section and a different hash, which those consumers refuse: regenerate that fixture with
+`--no-origin` only.
+
+Usage: python t2132_build_g5_fixture.py --base <existing.sslm> --ckpt <hf-ckpt-dir> --out <out.sslm> [--no-origin]
 """
 import argparse
 import struct
@@ -184,6 +200,7 @@ def main():
     ap.add_argument("--base", required=True, help="existing real .sslm to carry every section from")
     ap.add_argument("--ckpt", required=True, help="HF checkpoint dir (tokenizer.json) matching --base")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--no-origin", action="store_true", help="write no base origin record (and drop the base's)")
     args = ap.parse_args()
 
     header = F.read_header(args.base)
@@ -214,12 +231,12 @@ def main():
         [("shopkeeper_intent_extraction", mp_shopkeeper), ("g5_minimal_one_field", mp_minimal)],
         vocab_size)
 
-    sections = []
-    for s in header["sections"]:
-        data = header["data"][s["offset"]:s["offset"] + s["byte_size"]]
-        sections.append(F.Section(type=s["type"], data=bytes(data), dtype=s["dtype"],
-                                    elem_count=s["elem_count"], alignment=s["alignment"]))
-    sections.append(F.Section(type=F.SectionType.SCHEMA_MASKS, data=scm1))
+    # No weight-bearing section changes, so the base's origin record is extended, not carried as it is.
+    try:
+        sections = F.sections_for_derived_file(header, [F.Section(type=F.SectionType.SCHEMA_MASKS, data=scm1)],
+                                               origin=not args.no_origin)
+    except ValueError as error:
+        raise SystemExit(f"{args.base}: the base origin record cannot be written: {error}")
 
     # Preserve every recognized base feature bit. In particular, a schema-bearing derivative
     # of a 1.2 DGC-enabled model must remain DGC-enabled; clearing the bit leaves a DGC1 section

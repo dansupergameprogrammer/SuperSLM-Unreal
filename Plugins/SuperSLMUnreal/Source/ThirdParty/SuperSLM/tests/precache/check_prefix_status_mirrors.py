@@ -24,6 +24,17 @@ def main() -> None:
         "T2138 positional mirror lacks the appended status before its sentinel")
     assert re.search(rf"\b{status}\b[^\n]*\b30\b", text["API documentation"]), (
         "API documentation lacks the status and ordinal")
+    # 1.20.0 (delta prefix saves, cell D14/E6): the parent status, appended at 33, after the two GPU
+    # skip-ahead names (31 and 32).
+    parent = "SSLM_RESTORE_PARENT_MISMATCH"
+    assert re.search(rf"X\({parent}\)", text["public X-macro"]), "parent status absent"
+    assert re.search(r"#define SSLM_HAS_PREFIX_DELTA_ABI 1\b", text["public X-macro"]), "delta ABI macro absent"
+    for name in ("G5 mirror", "Gate C identity mirror"):
+        assert re.search(rf"\b{parent}\s*=\s*33\b", text[name]), f"{name} lacks ordinal 33"
+    assert re.search(rf"\bSSLM_GPU_CONTEXT_CAP_EXCEEDED\s*,\s*\n\s*{parent}\s*,.*?\bSSLM_STATUS_NEXT_FREE\b", positional, re.S), (
+        "T2138 positional mirror lacks the parent status right after SSLM_GPU_CONTEXT_CAP_EXCEEDED")
+    assert re.search(rf"\b{parent}\b[^\n]*\b33\b", text["API documentation"]), (
+        "API documentation lacks the parent status and ordinal")
     cmake = (root / "CMakeLists.txt").read_text(encoding="utf-8")
     for gate in ("t2139_gate_c_must_accept_compiles",
                  "t2139_gate_c_real_suite_side_check_compiles",
@@ -38,7 +49,7 @@ def main() -> None:
         assert re.search(rf"\b{status}\s*,.*?\b{added}\s*,.*?\bSSLM_STATUS_NEXT_FREE\b", positional, re.S), (
             f"T2138 positional mirror lacks {added} before its sentinel")
         assert added in text["API documentation"], f"API documentation lacks {added}"
-    print("prefix status mirrors: public macro, three mirrors, docs, Gate C entries present")
+    print("prefix status mirrors: both statuses, the delta macro, three mirrors, docs, Gate C entries present")
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ class FSuperSLMUnrealMCPModule : public IModuleInterface
 public:
 	virtual void StartupModule() override
 	{
-		PostEngineInitHandle = FCoreDelegates::OnPostEngineInit.AddLambda([]()
+		PostEngineInitHandle = FCoreDelegates::GetOnPostEngineInit().AddLambda([]()
 		{
 			UToolsetRegistry::RegisterToolsetClass(USuperSLMToolset::StaticClass());
 		});
@@ -33,7 +33,7 @@ public:
 
 	virtual void ShutdownModule() override
 	{
-		FCoreDelegates::OnPostEngineInit.Remove(PostEngineInitHandle);
+		FCoreDelegates::GetOnPostEngineInit().Remove(PostEngineInitHandle);
 		FCoreDelegates::OnEnginePreExit.Remove(PreExitHandle);
 		if (UObjectInitialized())
 		{

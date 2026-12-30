@@ -138,8 +138,11 @@ def test_attach_intentdoc_v2_preserves_base_and_reconciles(fx, tmp_path, real_vo
     base = R.read_container(fx["base"].read_bytes())
     got = R.read_container(out.read_bytes())
     assert got["flags"] == base["flags"] and got["version"] == base["version"]
-    kept = [s for s in got["sections"] if s["type"] != R.SCHEMA_MASKS]
+    # 1.20.0: the output also carries the base origin record (section type 44), which test_cv2_attach_origin.py
+    # grades; every section of the base is still there unchanged, and nothing else is added.
+    kept = [s for s in got["sections"] if s["type"] not in (R.SCHEMA_MASKS, 44)]
     assert kept == base["sections"], "a pre-existing section or its descriptor changed"
+    assert sorted(s["type"] for s in got["sections"] if s not in kept) == [R.SCHEMA_MASKS, 44]
     scm = [s for s in got["sections"] if s["type"] == R.SCHEMA_MASKS]
     assert len(scm) == 1
     parsed = R.parse_scm1(scm[0]["data"])

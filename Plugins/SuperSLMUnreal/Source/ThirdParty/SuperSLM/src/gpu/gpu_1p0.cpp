@@ -70,6 +70,7 @@ static_assert(sizeof(GpuResidencyConfig) == 4 && offsetof(GpuResidencyConfig, fl
 #include "superslm/layer_marshal.h"  // T-2113 B2: MarshalLayer/LayerBacking (relocated, tools/sslm_marshal.h)
 #include "superslm/model.h"          // T-2113 B2: the REAL superslm::SslmModelView this TU needs by value
 #include "../spx1_format.h"          // precached prefixes: the SPX1 writer and reader both backends use
+#include "superslm/sha256.h"         // 1.20.0: the parent rows digest of a delta prefix save
 #include "../forced_table.h"         // schema skip-ahead (G1-F): the forced-next table builder the CPU map uses
 #include "superslm/schema_masks.h"   // G5-5 (T-2132): SchemaMasksTable -- the SAME SCM1 reader the CPU
                                       // ABI (sslm_abi.cpp) already uses, reused here, not re-derived.
@@ -342,6 +343,10 @@ struct DeviceLogitsBuffers {
 struct SslmGpuModelHandle {
 	SslmGpuContext* ctx = nullptr;
 	std::array<uint8_t, superslm::kIntegrityHashBytes> content_hash{};
+	// 1.20.0 (D-SLM8601): the artifact's base origin record, parsed once at sslm_gpu_model_map (a
+	// malformed one fails the map) and read only by sslm_gpu_adapter_map's base-hash step. No
+	// section: count 0. Every save, restore and cache key reads content_hash alone.
+	superslm::SslmBaseOrigin base_origin;
 
 	// Resident, DEFAULT-heap, read-only for this handle's whole lifetime (design Sec5.4:
 	// "read-only for the whole of their lifetime after map returns... safe for any number
@@ -1686,6 +1691,14 @@ SslmGpuStatus sslm_gpu_model_mapImpl(SslmGpuContext* ctx, const SslmModelView* b
 	}
 	const bool head_on_device = (cfg.flags & SSLM_GPU_RESIDENCY_HEAD_ON_DEVICE) != 0;
 
+	// 1.20.0 (D-SLM8601): the base origin record, if the artifact carries one, parsed through the
+	// CPU's parser before any upload. A malformed record is a malformed artifact: the same "no more
+	// specific status than DeviceLost" disposition as a malformed SchemaMasks section below.
+	superslm::SslmBaseOrigin base_origin;
+	if (!base->ReadBaseOrigin(base_origin)) {
+		return SSLM_DEVICE_LOST;
+	}
+
 	const uint32_t num_heads = base->config.num_attention_heads;
 	const uint32_t num_kv_heads = base->config.num_key_value_heads;
 	const uint32_t num_hidden_layers = base->config.num_hidden_layers;
@@ -1951,6 +1964,7 @@ SslmGpuStatus sslm_gpu_model_mapImpl(SslmGpuContext* ctx, const SslmModelView* b
 
 	h->ctx = ctx;
 	h->content_hash = base->RawIntegrityHash();
+	h->base_origin = base_origin;
 	h->kv_precision = static_cast<uint32_t>(base->config.kv_precision);
 	h->has_rope_tables = has_rope;
 	h->rope_cos_elem_count = cos_t != nullptr ? cos_t->elem_count : 0;
@@ -2094,6 +2108,7 @@ SslmGpuStatus sslm_gpu_adapter_mapImpl(SslmGpuContext* ctx, SslmGpuModelHandle* 
 	// stand-in for hidden_size.
 	base_geom.q_width = static_cast<uint64_t>(model->num_attention_heads) * model->head_dim;
 	base_geom.base_artifact_hash = model->content_hash;
+	base_geom.base_origin = model->base_origin;  // 1.20.0: the files the base records it was derived from
 
 	// T-2113 (B6, D-SLM3368): PopulateAdapterFromView is the extracted body of
 	// LoadAdapterArtifact (include/superslm/adapter_marshal.h) that runs AFTER SslmModel::Load --
@@ -6405,6 +6420,11 @@ struct SslmGpuPrefixHandle {
 	// The last token prefilled (the CPU prefix's current_token): -1 while empty; copied by begin_from,
 	// written by prefill, read by save, set by restore.
 	int32_t current_token = -1;
+	// 1.20.0: the SHA-256 of a frozen prefix's host-mirror rows [0, L) in SPX1's row order, computed once (the
+	// parent check of a delta restore). A frozen prefix's rows never change.
+	std::mutex rows_digest_mu;
+	bool rows_digest_ready = false;
+	std::array<uint8_t, 32> rows_digest{};
 
 	SslmGpuPrefixHandle() = default;
 	SslmGpuPrefixHandle(const SslmGpuPrefixHandle&) = delete;
@@ -7118,16 +7138,75 @@ bool ContextAdapterIdsForReader(void* user, uint32_t* vendor, uint32_t* device) 
 	return ContextAdapterIds(static_cast<SslmGpuContext*>(user), vendor, device);
 }
 
+// The header fields a frozen GPU prefix saves, for the full save and the delta alike.
+superslm::spx1::Header GpuPrefixHeader(const SslmGpuPrefixHandle* prefix, uint64_t schema_hash, uint32_t vendor,
+                                       uint32_t device) {
+	const SslmGpuSequenceHandle* seq = prefix->seq;
+	const SslmGpuModelHandle* model = prefix->model;
+	const superslm::SequenceLayerState& st = seq->live_state;
+	superslm::spx1::Header hdr;
+	hdr.backend = superslm::spx1::kBackendGpu;
+	hdr.adapter_vendor = vendor;
+	hdr.adapter_device = device;
+	std::memcpy(hdr.model_hash.data(), model->content_hash.data(), 32);
+	hdr.kv_precision = model->kv_precision;
+	hdr.schema_hash = schema_hash;
+	hdr.walk = seq->dfa_walk_state;
+	hdr.current_token = prefix->current_token;
+	hdr.length = st.context_length;
+	hdr.origin = seq->origin;
+	hdr.scale_m = st.hidden_scale.m;
+	hdr.scale_e = st.hidden_scale.e;
+	hdr.kv_saturation_count = st.kv_saturation_count;
+	hdr.kv_landing_saturation_count = st.kv_landing_saturation_count;
+	hdr.k_channel_landing_saturation_count = st.k_channel_landing_saturation_count;
+	hdr.rope_q_saturation_count = st.rope_q_saturation_count;
+	hdr.rope_k_saturation_count = st.rope_k_saturation_count;
+	return hdr;
+}
+
+// 1.20.0: the SHA-256 of a pooled holder's host-mirror rows [0, upto) of every run, in SPX1's row order
+// ([run][pos][d]), streamed page by page: the digest of a parent SPX1's rows section when upto is its length.
+// Throws only what superslm::Sha256 throws (std::bad_alloc).
+void HashMirrorRows(const SslmGpuKvPoolHandle* pool, const superslm::kv_pages::PageHolder* holder, size_t runs,
+                    size_t head_dim, int64_t upto, uint8_t* out) {
+	const int64_t B = pool->geo.page_positions;
+	superslm::Sha256 hasher;
+	for (size_t r = 0; r < runs; ++r) {
+		for (int64_t p0 = 0; p0 < upto; p0 += B) {
+			const size_t bytes = static_cast<size_t>(std::min<int64_t>(B, upto - p0)) * head_dim;
+			hasher.Update(PooledMirrorRow(pool, holder, r, p0, head_dim), bytes);
+		}
+	}
+	hasher.Final(out);
+}
+
+// A frozen prefix's rows digest over its whole length, computed once (SslmGpuPrefixHandle::rows_digest).
+std::array<uint8_t, 32> GpuPrefixRowsDigest(SslmGpuPrefixHandle* prefix) {
+	std::lock_guard<std::mutex> lock(prefix->rows_digest_mu);
+	if (!prefix->rows_digest_ready) {
+		HashMirrorRows(prefix->pool, prefix->seq->holder, GpuKvRuns(prefix->model), prefix->model->head_dim,
+		               prefix->seq->context_length, prefix->rows_digest.data());
+		prefix->rows_digest_ready = true;
+	}
+	return prefix->rows_digest;
+}
+
 #if defined(SUPERSLM_GPU_ALLOC_FAULT_INJECTION)
 // The restore fault slot (cells 5.11 and 5.7, GPU halves), per calling thread: position 1 replaces the
 // share with a refusal (2: kInvalidArgument, 3: kRefcountUnderflow); position 2 returns the reserve just
 // before the private pages are mapped; position 3 fails the restore with SSLM_GPU_ALLOCATION_FAILED once
-// everything is drawn, shared and mapped. Each records the holder's shared-entry count when it fires.
+// everything is drawn, shared and mapped; position 4 (1.20.0) throws std::bad_alloc in place of the pool upload,
+// so the upload's failure path runs. Each records the holder's shared-entry count when it fires. The slot also
+// records, without being armed, the regions the last restore that reached the pool upload handed to it
+// (kNoUpload after arming until one does).
 struct GpuPrefixRestoreFault {
+	static constexpr uint32_t kNoUpload = 0xFFFFFFFFu;
 	int position = 0;
 	int share_refusal = 0;
 	bool fired = false;
 	uint32_t shared_at_fire = 0;
+	uint32_t upload_regions = kNoUpload;
 };
 thread_local GpuPrefixRestoreFault g_gpu_prefix_restore_fault;
 bool FireGpuPrefixRestoreFault(int position, const superslm::kv_pages::PageHolder* holder) {
@@ -7185,24 +7264,7 @@ SslmGpuStatus sslm_gpu_prefix_saveImpl(SslmGpuContext* ctx, const SslmGpuPrefixH
 	uint32_t vendor = 0, device = 0;
 	if (!ContextAdapterIds(ctx, &vendor, &device)) return SSLM_DEVICE_LOST;
 	uint8_t* p = static_cast<uint8_t*>(out_blob);
-	superslm::spx1::Header hdr;
-	hdr.backend = superslm::spx1::kBackendGpu;
-	hdr.adapter_vendor = vendor;
-	hdr.adapter_device = device;
-	std::memcpy(hdr.model_hash.data(), model->content_hash.data(), 32);
-	hdr.kv_precision = model->kv_precision;
-	hdr.schema_hash = schema_hash;
-	hdr.walk = seq->dfa_walk_state;
-	hdr.current_token = token;
-	hdr.length = L;
-	hdr.origin = seq->origin;
-	hdr.scale_m = st.hidden_scale.m;
-	hdr.scale_e = st.hidden_scale.e;
-	hdr.kv_saturation_count = st.kv_saturation_count;
-	hdr.kv_landing_saturation_count = st.kv_landing_saturation_count;
-	hdr.k_channel_landing_saturation_count = st.k_channel_landing_saturation_count;
-	hdr.rope_q_saturation_count = st.rope_q_saturation_count;
-	hdr.rope_k_saturation_count = st.rope_k_saturation_count;
+	const superslm::spx1::Header hdr = GpuPrefixHeader(prefix, schema_hash, vendor, device);
 	superslm::spx1::WriteHeader(p, hdr);
 	const size_t residual = model->hidden_size;
 	if (residual) std::memcpy(superslm::spx1::Residual(p), seq->hidden_codes.data(), residual);
@@ -7221,94 +7283,96 @@ SslmGpuStatus sslm_gpu_prefix_saveImpl(SslmGpuContext* ctx, const SslmGpuPrefixH
 	return SSLM_OK;
 }
 
-// §4 items 2 and 3: validate everything in §4 item 3's order, then draw ceil(L/B) - s pages, share the
-// hint's s = floor(origin/B) leading pages when conditions (a)-(f) hold (else s = 0), map the rest,
-// scatter rows [s*B, L) into the host mirror and upload only those pages (the pool upload on the
-// process's device, after the guard). The returned prefix is frozen and rests as the saved one did.
-// A share refusal after the draw returns the draw (SSLM_SEQUENCE_KV_BUFFER_MISMATCH, as begin_from's);
-// an upload failure returns every drawn page and shared refcount and is classified as every handle create's.
-SslmGpuStatus sslm_gpu_prefix_restoreImpl(SslmGpuContext* ctx, SslmGpuModelHandle* model, SslmGpuKvPoolHandle* pool,
-                                          const void* blob, size_t n, SslmGpuPrefixHandle* parent_or_null,
-                                          SslmGpuPrefixHandle** out_prefix, uint32_t* out_shared_pages) {
-	if (out_shared_pages) *out_shared_pages = 0;
-	if (!out_prefix) return SSLM_SEQUENCE_KV_BUFFER_MISMATCH;
-	*out_prefix = nullptr;
-	// 1. The checked arguments. The hint is not one of them.
-	if (!ctx || !model || !pool || !blob || model->ctx != ctx || pool->ctx != ctx || pool->model != model ||
-	    pool->pages == nullptr) {
-		return SSLM_SEQUENCE_KV_BUFFER_MISMATCH;
-	}
-	// 2. EntrySubmitGuard (§4.4): the pool upload reaches the singleton; scope any sequence; after the
-	// argument refusals, before the blob is read.
-	if (const SslmGpuStatus g = EntrySubmitGuard(GuardScope::kAny, GuardDevice::kReachesSingleton); g != SSLM_OK) {
-		return g;
-	}
-	// 3-10. The blob, through the SPX1 reader, in §4 item 3's order: size and magic, the digest, the backend,
-	// the producer (engine version, adapter vendor and device, so a blob restores only on the device that wrote
-	// it), the model, kv_precision, the schema (by name hash; the walk within its states, or the unbound value
-	// when no schema is named), then the domains in §3.4 step 8's order.
-	superslm::spx1::Expect expect;
-	expect.backend = superslm::spx1::kBackendGpu;
-	expect.adapter_ids = &ContextAdapterIdsForReader;
-	expect.adapter_user = ctx;
-	expect.model_hash = model->content_hash.data();
-	expect.kv_precision = model->kv_precision;
-	expect.schemas = &model->schemas;
-	expect.context_cap = model->context_cap;
-	expect.vocab_size = static_cast<uint64_t>(model->vocab_size);
-	expect.runs = GpuKvRuns(model);
-	expect.head_dim = model->head_dim;
-	expect.hidden_size = model->hidden_size;
-	superslm::spx1::Fields f;
-	switch (superslm::spx1::Read(static_cast<const uint8_t*>(blob), n, expect, &f)) {
-		case superslm::spx1::Verdict::kOk: break;
-		case superslm::spx1::Verdict::kAdapterUnavailable: return SSLM_DEVICE_LOST;
-		case superslm::spx1::Verdict::kProducer: return SSLM_RESTORE_PRODUCER_MISMATCH;
-		case superslm::spx1::Verdict::kModel: return SSLM_RESTORE_MODEL_MISMATCH;
-		default: return SSLM_SEQUENCE_KV_BUFFER_MISMATCH;  // size, magic, digest, backend, kv_precision, schema, a domain
-	}
-	const int64_t L = f.header.length;
-	const int64_t origin = f.header.origin;
-	const int32_t token = f.header.current_token;
-	const uint32_t walk = f.header.walk;
-	const int32_t schema_index = f.schema_index;
-	const int64_t m = f.header.scale_m;
-	const int64_t e = f.header.scale_e;
-
-	const superslm_gpu::kv_pool::GpuPageGeometry& geo = pool->geo;
-	const int64_t B = geo.page_positions;
-	const size_t D = model->head_dim;
+// 1.20.0 (delta prefix plan rev 3, §13.2): the 'SPD1' delta of a frozen nested GPU prefix. The refusals, the rest
+// rule and the sizing are sslm_gpu_prefix_save's; a prefix whose origin is 0 has no delta
+// (SSLM_GPU_PREFIX_REJECTED). The parent rows digest is taken from this prefix's own mirror rows [0, origin), so
+// no parent handle is needed. The digest is computed before anything is written; nothing is submitted.
+SslmGpuStatus sslm_gpu_prefix_save_deltaImpl(SslmGpuContext* ctx, const SslmGpuPrefixHandle* prefix, void* out_blob,
+                                             size_t* out_blob_size) {
+	if (!out_blob_size) return SSLM_SEQUENCE_KV_BUFFER_MISMATCH;
+	if (!ctx || !prefix || prefix->ctx != ctx || prefix->seq == nullptr) return SSLM_SEQUENCE_KV_BUFFER_MISMATCH;
+	if (!prefix->frozen) return SSLM_GPU_PREFIX_REJECTED;
+	const SslmGpuSequenceHandle* seq = prefix->seq;
+	const SslmGpuModelHandle* model = prefix->model;
+	const SslmGpuKvPoolHandle* pool = prefix->pool;
+	const superslm::SequenceLayerState& st = seq->live_state;
+	const int64_t L = st.context_length;
+	const int64_t origin = seq->origin;
+	const int32_t token = prefix->current_token;
+	const bool rest = L == 0 ? (st.layer_index == 0 && !seq->ready_for_logits && token == -1)
+	                         : (L > 0 && L <= model->context_cap && st.layer_index == model->num_hidden_layers &&
+	                            seq->ready_for_logits && token >= 0 && token < model->vocab_size);
+	if (!rest || origin < 1 || origin > L) return SSLM_GPU_PREFIX_REJECTED;
 	const size_t runs = GpuKvRuns(model);
+	const size_t D = model->head_dim;
 	const size_t residual = model->hidden_size;
-	const uint8_t* rows = f.rows;
-	const uint32_t needed = superslm_gpu::kv_pool::PagesToCover(L, B);
-	const uint32_t full = static_cast<uint32_t>(origin / B);
-	if (needed > geo.cap_pages || full > needed) return SSLM_SEQUENCE_KV_BUFFER_MISMATCH;  // unreachable: L <= cap
-	// The sharing hint, conditions (a)-(f), read before anything is drawn: (a) a nested blob (origin > 0),
-	// (b) a frozen hint, (c) of this model, (d) of this pool, (e) holding exactly `origin` positions, and
-	// (f) its host-mirror rows [0, full * B), every run, equal to the blob's. (e) precedes (f), so a
-	// shorter hint's table is never read past what it maps.
-	const SslmGpuSequenceHandle* src = parent_or_null != nullptr ? parent_or_null->seq : nullptr;
-	bool share = full > 0 && src != nullptr && parent_or_null->frozen &&                    // (a), (b)
-	             parent_or_null->ctx == ctx && parent_or_null->model == model &&             // (c)
-	             parent_or_null->pool == pool && src->holder != nullptr &&                   // (d)
-	             src->context_length == origin &&                                            // (e)
-	             full <= superslm::kv_pages::HolderMapped(src->holder);
-	if (share) {  // (f)
-		const size_t span_bytes = static_cast<size_t>(B) * D;
-		for (size_t r = 0; share && r < runs; ++r) {
-			const uint8_t* run_src = rows + r * static_cast<size_t>(L) * D;
-			for (uint32_t pg = 0; pg < full; ++pg) {
-				const int64_t p0 = static_cast<int64_t>(pg) * B;
-				if (std::memcmp(PooledMirrorRow(pool, src->holder, r, p0, D), run_src + static_cast<size_t>(p0) * D,
-				                span_bytes) != 0) {
-					share = false;
-					break;
-				}
-			}
+	size_t required = 0;
+	if (!superslm::spx1::DeltaSize(runs, D, residual, static_cast<uint64_t>(L), static_cast<uint64_t>(origin),
+	                               &required)) {
+		return SSLM_GPU_PREFIX_REJECTED;
+	}
+	if (!out_blob || *out_blob_size < required) {
+		*out_blob_size = required;
+		return SSLM_OUTPUT_BUFFER_TOO_SMALL;
+	}
+	const int64_t B = pool->geo.page_positions;
+	if (seq->holder == nullptr ||
+	    superslm_gpu::kv_pool::PagesToCover(L, B) > superslm::kv_pages::HolderMapped(seq->holder)) {
+		return SSLM_SEQUENCE_KV_BUFFER_MISMATCH;  // unreachable: a frozen prefix maps ceil(L/B) pages
+	}
+	uint64_t schema_hash = 0;
+	if (seq->bound_schema_index >= 0) {
+		const superslm::SchemaEntry* entry = model->schemas.ByIndex(static_cast<size_t>(seq->bound_schema_index));
+		if (entry == nullptr) return SSLM_SEQUENCE_KV_BUFFER_MISMATCH;  // unreachable: bound through the table
+		schema_hash = entry->name_hash;
+	}
+	uint32_t vendor = 0, device = 0;
+	if (!ContextAdapterIds(ctx, &vendor, &device)) return SSLM_DEVICE_LOST;
+	uint8_t parent_digest[32];
+	HashMirrorRows(pool, seq->holder, runs, D, origin, parent_digest);
+	uint8_t* p = static_cast<uint8_t*>(out_blob);
+	superslm::spx1::WriteDeltaHeader(p, GpuPrefixHeader(prefix, schema_hash, vendor, device), parent_digest,
+	                                 static_cast<uint32_t>(runs), static_cast<uint32_t>(D),
+	                                 static_cast<uint32_t>(residual));
+	if (residual) std::memcpy(superslm::spx1::DeltaResidual(p), seq->hidden_codes.data(), residual);
+	// Rows [origin, L) of every run, (L - origin) positions per run, cut at the page boundaries.
+	uint8_t* rows = superslm::spx1::DeltaRows(p, residual);
+	const size_t own = static_cast<size_t>(L - origin);
+	for (size_t r = 0; r < runs; ++r) {
+		uint8_t* run_dst = rows + r * own * D;
+		for (int64_t p0 = origin; p0 < L;) {
+			const int64_t n = std::min<int64_t>(L - p0, B - p0 % B);
+			std::memcpy(run_dst + static_cast<size_t>(p0 - origin) * D, PooledMirrorRow(pool, seq->holder, r, p0, D),
+			            static_cast<size_t>(n) * D);
+			p0 += n;
 		}
 	}
-	const uint32_t s = share ? full : 0u;
+	superslm::spx1::Seal(p, required);
+	*out_blob_size = required;
+	return SSLM_OK;
+}
+
+namespace {
+
+// Steps 11 and 12 of the GPU prefix restore and the restored prefix's state, for both readers, once every field
+// (and, for a delta, the parent) is checked: draw ceil(L/B) - s pages; share the leading s pages of `src` in its
+// own pool-mutex section; map the rest; `fill` the mirror rows from s*B on; upload only the drawn pages. Every
+// refusal returns what was drawn and shared. The restore fault seams sit here, so they fire for both readers.
+template <class Fill>
+SslmGpuStatus GpuRestorePrefixPages(SslmGpuContext* ctx, SslmGpuModelHandle* model, SslmGpuKvPoolHandle* pool,
+                                    const superslm::spx1::Header& hdr, int32_t schema_index,
+                                    const uint8_t* residual_src, const SslmGpuSequenceHandle* src, uint32_t s,
+                                    Fill fill, SslmGpuPrefixHandle** out_prefix, uint32_t* out_shared_pages) {
+	const int64_t L = hdr.length;
+	const int64_t origin = hdr.origin;
+	const int32_t token = hdr.current_token;
+	const uint32_t walk = hdr.walk;
+	const int64_t m = hdr.scale_m;
+	const int64_t e = hdr.scale_e;
+	const superslm_gpu::kv_pool::GpuPageGeometry& geo = pool->geo;
+	const int64_t B = geo.page_positions;
+	const size_t residual = model->hidden_size;
+	const uint32_t needed = superslm_gpu::kv_pool::PagesToCover(L, B);
 	const int32_t budget = static_cast<int32_t>(model->context_cap);
 	// Everything the success path allocates on the host, before the draw.
 	std::unique_ptr<SslmGpuPrefixHandle> out(new SslmGpuPrefixHandle());
@@ -7359,15 +7423,8 @@ SslmGpuStatus sslm_gpu_prefix_restoreImpl(SslmGpuContext* ctx, SslmGpuModelHandl
 		return SSLM_GPU_ALLOCATION_FAILED;
 	}
 #endif
-	// The scatter into the host mirror: rows [s*B, L) of every run.
-	for (size_t r = 0; r < runs; ++r) {
-		const uint8_t* run_src = rows + r * static_cast<size_t>(L) * D;
-		for (int64_t p0 = static_cast<int64_t>(s) * B; p0 < L; p0 += B) {
-			const int64_t c = std::min<int64_t>(B, L - p0);
-			std::memcpy(PooledMirrorRow(pool, kv, r, p0, D), run_src + static_cast<size_t>(p0) * D,
-			            static_cast<size_t>(c) * D);
-		}
-	}
+	// The mirror rows from s*B on: the caller's (the blob's rows, or the parent's and the delta's).
+	fill(kv, static_cast<int64_t>(s) * B);
 	for (uint32_t i = s; i < needed; ++i) {
 		regions.push_back(superslm_gpu::PoolUploadRegion{superslm::kv_pages::HolderTableEntryForAddress(kv, i), 0u,
 		                                                 static_cast<uint64_t>(geo.page_bytes)});
@@ -7375,6 +7432,10 @@ SslmGpuStatus sslm_gpu_prefix_restoreImpl(SslmGpuContext* ctx, SslmGpuModelHandl
 	// 12. The pool upload of the pages written, on the process's device.
 	superslm_gpu::harness::Device& dev = superslm_gpu::harness::GetDevice();
 	try {
+#if defined(SUPERSLM_GPU_ALLOC_FAULT_INJECTION)
+		g_gpu_prefix_restore_fault.upload_regions = static_cast<uint32_t>(regions.size());
+		if (FireGpuPrefixRestoreFault(4, kv)) throw std::bad_alloc();
+#endif
 		superslm_gpu::UploadPoolRegionsSync(dev, pool, regions);
 	} catch (...) {
 		const SslmGpuStatus fault = ClassifyHandleFault(&dev);
@@ -7388,20 +7449,20 @@ SslmGpuStatus sslm_gpu_prefix_restoreImpl(SslmGpuContext* ctx, SslmGpuModelHandl
 	h->budget = budget;
 	h->origin = origin;
 	h->limit = superslm_gpu::kv_pool::HolderLimit(origin, budget, model->context_cap);
-	if (residual) std::memcpy(h->hidden_codes.data(), f.residual, residual);
+	if (residual) std::memcpy(h->hidden_codes.data(), residual_src, residual);
 	const superslm::CarriedScale scale{m, e};
 	const uint32_t layer_index = ready ? model->num_hidden_layers : 0u;
 	h->hidden_scale = scale;
 	h->layer_index = layer_index;
-	h->kv_saturation_count = f.header.kv_saturation_count;
+	h->kv_saturation_count = hdr.kv_saturation_count;
 	h->context_length = L;
 	h->live_state.hidden_scale = scale;
 	h->live_state.layer_index = layer_index;
-	h->live_state.kv_saturation_count = f.header.kv_saturation_count;
-	h->live_state.kv_landing_saturation_count = f.header.kv_landing_saturation_count;
-	h->live_state.k_channel_landing_saturation_count = f.header.k_channel_landing_saturation_count;
-	h->live_state.rope_q_saturation_count = f.header.rope_q_saturation_count;
-	h->live_state.rope_k_saturation_count = f.header.rope_k_saturation_count;
+	h->live_state.kv_saturation_count = hdr.kv_saturation_count;
+	h->live_state.kv_landing_saturation_count = hdr.kv_landing_saturation_count;
+	h->live_state.k_channel_landing_saturation_count = hdr.k_channel_landing_saturation_count;
+	h->live_state.rope_q_saturation_count = hdr.rope_q_saturation_count;
+	h->live_state.rope_k_saturation_count = hdr.rope_k_saturation_count;
 	h->live_state.context_length = L;
 	h->bound_schema_index = schema_index;
 	h->dfa_walk_state = walk;
@@ -7419,6 +7480,164 @@ SslmGpuStatus sslm_gpu_prefix_restoreImpl(SslmGpuContext* ctx, SslmGpuModelHandl
 	if (out_shared_pages) *out_shared_pages = s;
 	*out_prefix = out.release();
 	return SSLM_OK;
+}
+}  // namespace
+
+// §4 items 2 and 3: validate everything in §4 item 3's order, then draw ceil(L/B) - s pages, share the
+// hint's s = floor(origin/B) leading pages when conditions (a)-(f) hold (else s = 0), map the rest,
+// scatter rows [s*B, L) into the host mirror and upload only those pages (the pool upload on the
+// process's device, after the guard). The returned prefix is frozen and rests as the saved one did.
+// A share refusal after the draw returns the draw (SSLM_SEQUENCE_KV_BUFFER_MISMATCH, as begin_from's);
+// an upload failure returns every drawn page and shared refcount and is classified as every handle create's.
+SslmGpuStatus sslm_gpu_prefix_restoreImpl(SslmGpuContext* ctx, SslmGpuModelHandle* model, SslmGpuKvPoolHandle* pool,
+                                          const void* blob, size_t n, SslmGpuPrefixHandle* parent_or_null,
+                                          SslmGpuPrefixHandle** out_prefix, uint32_t* out_shared_pages) {
+	if (out_shared_pages) *out_shared_pages = 0;
+	if (!out_prefix) return SSLM_SEQUENCE_KV_BUFFER_MISMATCH;
+	*out_prefix = nullptr;
+	// 1. The checked arguments. The hint is not one of them.
+	if (!ctx || !model || !pool || !blob || model->ctx != ctx || pool->ctx != ctx || pool->model != model ||
+	    pool->pages == nullptr) {
+		return SSLM_SEQUENCE_KV_BUFFER_MISMATCH;
+	}
+	// 2. EntrySubmitGuard (§4.4): the pool upload reaches the singleton; scope any sequence; after the
+	// argument refusals, before the blob is read.
+	if (const SslmGpuStatus g = EntrySubmitGuard(GuardScope::kAny, GuardDevice::kReachesSingleton); g != SSLM_OK) {
+		return g;
+	}
+	// 3-10. The blob, through the SPX1 reader, in §4 item 3's order: size and magic, the digest, the backend,
+	// the producer (engine version, adapter vendor and device, so a blob restores only on the device that wrote
+	// it), the model, kv_precision, the schema (by name hash; the walk within its states, or the unbound value
+	// when no schema is named), then the domains in §3.4 step 8's order.
+	superslm::spx1::Expect expect;
+	expect.backend = superslm::spx1::kBackendGpu;
+	expect.adapter_ids = &ContextAdapterIdsForReader;
+	expect.adapter_user = ctx;
+	expect.model_hash = model->content_hash.data();
+	expect.kv_precision = model->kv_precision;
+	expect.schemas = &model->schemas;
+	expect.context_cap = model->context_cap;
+	expect.vocab_size = static_cast<uint64_t>(model->vocab_size);
+	expect.runs = GpuKvRuns(model);
+	expect.head_dim = model->head_dim;
+	expect.hidden_size = model->hidden_size;
+	if (superslm::spx1::IsDelta(static_cast<const uint8_t*>(blob), n)) {
+		// 1.20.0: an 'SPD1' delta. The reader's verdicts map as SPX1's; then the parent is REQUIRED, checked
+		// before any draw: frozen, of this context and model, holding exactly `origin` positions, its mirror
+		// rows [0, origin) hashing to the delta's parent rows digest. Anything else is
+		// SSLM_RESTORE_PARENT_MISMATCH. In the parent's pool its floor(origin/B) full pages are shared; a
+		// parent in another pool of the model is a row source only.
+		superslm::spx1::DeltaFields d;
+		switch (superslm::spx1::ReadDelta(static_cast<const uint8_t*>(blob), n, expect, &d)) {
+			case superslm::spx1::Verdict::kOk: break;
+			case superslm::spx1::Verdict::kAdapterUnavailable: return SSLM_DEVICE_LOST;
+			case superslm::spx1::Verdict::kProducer: return SSLM_RESTORE_PRODUCER_MISMATCH;
+			case superslm::spx1::Verdict::kModel: return SSLM_RESTORE_MODEL_MISMATCH;
+			default: return SSLM_SEQUENCE_KV_BUFFER_MISMATCH;
+		}
+		const int64_t dL = d.header.length;
+		const int64_t dO = d.header.origin;
+		const int64_t dB = pool->geo.page_positions;
+		const size_t dD = model->head_dim;
+		const size_t druns = GpuKvRuns(model);
+		if (superslm_gpu::kv_pool::PagesToCover(dL, dB) > pool->geo.cap_pages) {
+			return SSLM_SEQUENCE_KV_BUFFER_MISMATCH;  // unreachable: L <= cap
+		}
+		SslmGpuPrefixHandle* parent = parent_or_null;
+		if (parent == nullptr || !parent->frozen || parent->ctx != ctx || parent->model != model ||
+		    parent->pool == nullptr || parent->seq == nullptr || parent->seq->holder == nullptr ||
+		    parent->seq->context_length != dO ||
+		    superslm_gpu::kv_pool::PagesToCover(dO, parent->pool->geo.page_positions) >
+		        superslm::kv_pages::HolderMapped(parent->seq->holder)) {
+			return SSLM_RESTORE_PARENT_MISMATCH;
+		}
+		if (GpuPrefixRowsDigest(parent) != d.parent_rows_digest) return SSLM_RESTORE_PARENT_MISMATCH;
+		const SslmGpuKvPoolHandle* parent_pool = parent->pool;
+		const SslmGpuSequenceHandle* psrc = parent->seq;
+		const uint32_t ds = parent_pool == pool ? static_cast<uint32_t>(dO / dB) : 0u;
+		const uint8_t* drows = d.rows;
+		return GpuRestorePrefixPages(
+		    ctx, model, pool, d.header, d.schema_index, d.residual, psrc, ds,
+		    [&](superslm::kv_pages::PageHolder* kv, int64_t first_private) {
+			    // The parent's rows past the shared pages (its partial page, or all of them from another
+			    // pool), cut at both pools' page boundaries; then the delta's own rows from the origin.
+			    const int64_t pB = parent_pool->geo.page_positions;
+			    const size_t own = static_cast<size_t>(dL - dO);
+			    for (size_t r = 0; r < druns; ++r) {
+				    for (int64_t p0 = first_private; p0 < dO;) {
+					    const int64_t c = std::min({dO - p0, dB - p0 % dB, pB - p0 % pB});
+					    std::memcpy(PooledMirrorRow(pool, kv, r, p0, dD),
+					                PooledMirrorRow(parent_pool, psrc->holder, r, p0, dD), static_cast<size_t>(c) * dD);
+					    p0 += c;
+				    }
+				    const uint8_t* run_src = drows + r * own * dD;
+				    for (int64_t p0 = dO; p0 < dL;) {
+					    const int64_t c = std::min<int64_t>(dL - p0, dB - p0 % dB);
+					    std::memcpy(PooledMirrorRow(pool, kv, r, p0, dD), run_src + static_cast<size_t>(p0 - dO) * dD,
+					                static_cast<size_t>(c) * dD);
+					    p0 += c;
+				    }
+			    }
+		    },
+		    out_prefix, out_shared_pages);
+	}
+	superslm::spx1::Fields f;
+	switch (superslm::spx1::Read(static_cast<const uint8_t*>(blob), n, expect, &f)) {
+		case superslm::spx1::Verdict::kOk: break;
+		case superslm::spx1::Verdict::kAdapterUnavailable: return SSLM_DEVICE_LOST;
+		case superslm::spx1::Verdict::kProducer: return SSLM_RESTORE_PRODUCER_MISMATCH;
+		case superslm::spx1::Verdict::kModel: return SSLM_RESTORE_MODEL_MISMATCH;
+		default: return SSLM_SEQUENCE_KV_BUFFER_MISMATCH;  // size, magic, digest, backend, kv_precision, schema, a domain
+	}
+	const int64_t L = f.header.length;
+	const int64_t origin = f.header.origin;
+	const superslm_gpu::kv_pool::GpuPageGeometry& geo = pool->geo;
+	const int64_t B = geo.page_positions;
+	const size_t D = model->head_dim;
+	const size_t runs = GpuKvRuns(model);
+	const uint8_t* rows = f.rows;
+	const uint32_t needed = superslm_gpu::kv_pool::PagesToCover(L, B);
+	const uint32_t full = static_cast<uint32_t>(origin / B);
+	if (needed > geo.cap_pages || full > needed) return SSLM_SEQUENCE_KV_BUFFER_MISMATCH;  // unreachable: L <= cap
+	// The sharing hint, conditions (a)-(f), read before anything is drawn: (a) a nested blob (origin > 0),
+	// (b) a frozen hint, (c) of this model, (d) of this pool, (e) holding exactly `origin` positions, and
+	// (f) its host-mirror rows [0, full * B), every run, equal to the blob's. (e) precedes (f), so a
+	// shorter hint's table is never read past what it maps.
+	const SslmGpuSequenceHandle* src = parent_or_null != nullptr ? parent_or_null->seq : nullptr;
+	bool share = full > 0 && src != nullptr && parent_or_null->frozen &&                    // (a), (b)
+	             parent_or_null->ctx == ctx && parent_or_null->model == model &&             // (c)
+	             parent_or_null->pool == pool && src->holder != nullptr &&                   // (d)
+	             src->context_length == origin &&                                            // (e)
+	             full <= superslm::kv_pages::HolderMapped(src->holder);
+	if (share) {  // (f)
+		const size_t span_bytes = static_cast<size_t>(B) * D;
+		for (size_t r = 0; share && r < runs; ++r) {
+			const uint8_t* run_src = rows + r * static_cast<size_t>(L) * D;
+			for (uint32_t pg = 0; pg < full; ++pg) {
+				const int64_t p0 = static_cast<int64_t>(pg) * B;
+				if (std::memcmp(PooledMirrorRow(pool, src->holder, r, p0, D), run_src + static_cast<size_t>(p0) * D,
+				                span_bytes) != 0) {
+					share = false;
+					break;
+				}
+			}
+		}
+	}
+	const uint32_t s = share ? full : 0u;
+	return GpuRestorePrefixPages(ctx, model, pool, f.header, f.schema_index, f.residual, src, s,
+	                             [&](superslm::kv_pages::PageHolder* kv, int64_t first_private) {
+		                             // The scatter into the host mirror: rows [s*B, L) of every run.
+		                             for (size_t r = 0; r < runs; ++r) {
+			                             const uint8_t* run_src = rows + r * static_cast<size_t>(L) * D;
+			                             for (int64_t p0 = first_private; p0 < L; p0 += B) {
+				                             const int64_t c = std::min<int64_t>(B, L - p0);
+				                             std::memcpy(PooledMirrorRow(pool, kv, r, p0, D),
+				                                         run_src + static_cast<size_t>(p0) * D,
+				                                         static_cast<size_t>(c) * D);
+			                             }
+		                             }
+	                             },
+	                             out_prefix, out_shared_pages);
 }
 
 // Every installed status-returning GPU entry point terminates exceptions here. Allocation
@@ -7829,6 +8048,11 @@ SslmGpuStatus sslm_gpu_prefix_save(SslmGpuContext* ctx, const SslmGpuPrefixHandl
                                    size_t* out_blob_size) noexcept {
 	return InvokeGpuApiBoundary(__func__, [&] { return sslm_gpu_prefix_saveImpl(ctx, prefix, out_blob, out_blob_size); });
 }
+SslmGpuStatus sslm_gpu_prefix_save_delta(SslmGpuContext* ctx, const SslmGpuPrefixHandle* prefix, void* out_blob,
+                                         size_t* out_blob_size) noexcept {
+	return InvokeGpuApiBoundary(__func__,
+	                            [&] { return sslm_gpu_prefix_save_deltaImpl(ctx, prefix, out_blob, out_blob_size); });
+}
 SslmGpuStatus sslm_gpu_prefix_restore(SslmGpuContext* ctx, SslmGpuModelHandle* model, SslmGpuKvPoolHandle* pool,
                                       const void* blob, size_t blob_size, SslmGpuPrefixHandle* parent_or_null,
                                       SslmGpuPrefixHandle** out_prefix, uint32_t* out_shared_pages) noexcept {
@@ -7915,6 +8139,7 @@ bool GpuPrefixRestoreFaultFiredForTest(uint32_t* out_shared_at_fire) noexcept {
 	if (out_shared_at_fire) *out_shared_at_fire = g_gpu_prefix_restore_fault.shared_at_fire;
 	return g_gpu_prefix_restore_fault.fired;
 }
+uint32_t GpuPrefixRestoreUploadRegionsForTest() noexcept { return g_gpu_prefix_restore_fault.upload_regions; }
 // review-g23 F2's pin: a refcount underflow at the pooled sequence's release.
 bool ZeroGpuPooledSeqReservePageRefcountForTest(SslmGpuSequenceHandle* seq) noexcept {
 	if (seq == nullptr || seq->pool == nullptr || seq->holder == nullptr || seq->holder->reserve.empty()) return false;

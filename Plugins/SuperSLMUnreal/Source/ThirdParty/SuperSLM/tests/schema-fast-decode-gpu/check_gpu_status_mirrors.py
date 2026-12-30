@@ -15,7 +15,8 @@ Records, release notes and the changelog are history, not mirrors, and are not r
 sources under src/, which return the statuses rather than spell the enum.
 
 Multi-row GPU errata E-3, reversed at release (1.18.0): "ends with" is restored. The enum ends with 1.17's two and
-then SSLM_GPU_ROWS_CHUNK_OPEN at its final ordinal, 33, and with nothing after it; any other tail is red. CHUNK_OPEN
+then SSLM_GPU_ROWS_CHUNK_OPEN at its final ordinal, 33, then (1.20.0) SSLM_RESTORE_PARENT_MISMATCH at 34, and with
+nothing after it; any other tail is red. CHUNK_OPEN
 is GPU-only (no CPU call can return it), so it is checked in gpu_1p0.h and is not required in the CPU's mirrors. Each
 run first self-tests that rule (an appended unruled status must go red; review M2).
 
@@ -65,7 +66,10 @@ def gpu_enumerators() -> list:
 # Multi-row GPU plan errata E-3 (rulings items 10 and 18, review M2), reversed at release: CHUNK_OPEN took its final
 # ordinal, 33, in 1.18.0, and "the enum ends with" its last released status again. It is GPU-only, so it is not one of
 # the mirrored NEW names.
-GPU_ONLY = {"SSLM_GPU_ROWS_CHUNK_OPEN": 33}
+# Delta prefix saves (1.20.0): the GPU enum then ends with SSLM_RESTORE_PARENT_MISMATCH at 34. The CPU list has a
+# status of the same name at its own ordinal (33), which tests/ci/check_api_ordinals.py rules; here it is ruled in
+# gpu_1p0.h only, as CHUNK_OPEN is.
+GPU_ONLY = {"SSLM_GPU_ROWS_CHUNK_OPEN": 33, "SSLM_RESTORE_PARENT_MISMATCH": 34}
 
 
 def tail_rule(names: list):
@@ -85,8 +89,11 @@ def self_test() -> list:
     """The tail rule sees the defects it exists for: an appended unruled status goes red (review M2)."""
     head = [f"SSLM_S{i}" for i in range(30)] + [LAST]
     chunk = list(GPU_ONLY)
+    only_chunk = chunk[:1]
     cases = [
-        ("1.18's tail", head + list(NEW) + chunk, True),
+        ("1.20's tail", head + list(NEW) + chunk, True),
+        ("1.18's tail, the parent refusal dropped", head + list(NEW) + only_chunk, False),
+        ("the parent refusal before CHUNK_OPEN", head + list(NEW) + list(reversed(chunk)), False),
         ("1.17's tail, CHUNK_OPEN dropped", head + list(NEW), False),
         ("an unruled status after CHUNK_OPEN", head + list(NEW) + chunk + ["SSLM_GPU_UNRULED"], False),
         ("two unruled statuses after CHUNK_OPEN", head + list(NEW) + chunk + ["SSLM_GPU_A", "SSLM_GPU_B"], False),

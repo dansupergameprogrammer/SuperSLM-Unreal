@@ -4,6 +4,64 @@ All notable changes to SuperSLM-Unreal are recorded here. Versions follow the `V
 `Plugins/SuperSLMUnreal/SuperSLMUnreal.uplugin`. The plugin versions independently of SuperSLM; each entry
 names the SuperSLM release it vendors.
 
+## 1.6.0 - Unreleased
+
+**Vendored SuperSLM:** the 1.20.0 candidate (`ab4cc2c72c8c0e313946ff9450dcc710b621eddc`, an
+unpublished SuperSLM commit built on `v1.19.1`), pinned as `v1.20.0`, up from `v1.19.0`; re-vendored at the `v1.20.0` tag
+before release. This is a pre-release engine: no `v1.20.0` tag exists and SuperSLM's 1.20.0 release steps are not
+done.
+
+**Saves:** a save made by 1.5.x is refused by 1.6.0 with `Layer1Mismatch`, and the reverse, because the vendored SuperSLM
+changed. A cached prefix written by 1.5.x counts as a miss and is rebuilt by prefill. Rebuild your prefix sets.
+
+### Added
+
+- **An adapter loads on a model file that gained tokenizer or schema sections.** An adapter names the file it was
+  converted against, and SuperSLM's attach tools write a new file, so an adapter converted before the attach was
+  refused (`SSLM_ADAPTER_BASE_HASH_MISMATCH` on the GPU, `SSLM_ADAPTER_MODEL_MISMATCH` on the CPU). The vendored
+  engine's attach tools (`tools/sslm_attach_tokenizer.py`, `tools/sslm_attach_schema.py`) now record in the new file
+  the files it was derived from, and the engine accepts an adapter built for any of them. Nothing changes in the
+  plugin's API. A file attached by an earlier tool has no record: attach again from the original model with the tools
+  in this plugin's vendored tree. A file that carries the record does not load on plugin 1.5.x or earlier; pass
+  `--no-origin` to the attach tool for a file those must load. Saves and cached prefixes still belong to the exact file
+  that made them.
+
+### Changed
+
+- **The adapter import's mismatch message** now says the adapter's base is neither the model file nor a file it was
+  derived from.
+
+- **The GPU backend reads a prompt that follows an adopted prefix in multi-row passes.** A sequence that was armed
+  (by `RequestAdoptPrefix`, or by a restore of a save that was ready for its next token) read the whole prompt after it
+  one token per pass, about eight times slower per prompt token than a sequence with no prefix. Its prompt now opens
+  multi-row passes like any other. The tokens are unchanged.
+- **Load SuperSLM Model (async)** gains `GpuContextCap` and `RestoreHeadroomBlocks`, appended with defaults that keep
+  existing graphs as they were. A GPU context cap below the model's shrinks the pooled GPU backend's prefix blocks and
+  restore headroom, which are sized by the context cap and not by `SequenceBudget`.
+- **The lifecycle budget's memory-bandwidth measurement** takes the fastest of its passes and keeps the best figure
+  seen in the process, so load on the machine while the model configures no longer refuses a model that a quiet
+  machine accepts. The 16 ms default is unchanged.
+- **A generation that ends at its schema's complete document logs nothing above `Verbose`.** The ending itself is
+  1.5.0's and is unchanged: `Complete`, with `GetLastDecodeOutcome` reading `SchemaComplete`. The plugin now writes one
+  `Verbose` `LogSuperSLM` line for it, a GPU sequence that ends this way reads no fault reason, and on the CPU backend a
+  continuation already queued for that generation makes no further SuperSLM call on the sequence, as after a fault.
+
+### Unreal Engine 5.9
+
+- **The plugin now needs Unreal Engine 5.9 and does not build on 5.8.** 1.5.2 is the latest release for 5.8.
+- The MCP toolset returns `UAsyncFunctionResultString`, which replaces `UToolCallAsyncResultString` in 5.9.
+- An edit to a prefix set's text in the details panel finds its entry by property, as 5.9 asks. Finding it by name logged
+  an engine warning on every edit.
+- Checked on 5.9 (Windows x64, source build, editor without a renderer): 72 automation tests covering import, save and
+  restore, the CPU and GPU self-checks, Blueprint, MCP and cooked prefix sets. Not run on 5.9: the cost, cache and
+  multi-row test groups, a Shipping build, and a packaged game.
+
+### Tests
+
+- `SuperSLM.MultiRow.MR6.R40_3.ExactDeadEndRearms` also saves the sequence at its schema's end and requires the save
+  to equal the one-row twin's. New cells `SuperSLM.MultiRow.MR6.PN01` (the prompt after an adopted prefix) and
+  `SuperSLM.Paging.Blueprint.Load.GpuContextCapAndRestoreHeadroom`.
+
 ## 1.5.2 - 2026-11-07
 
 **Vendored SuperSLM:** `v1.19.0` (`92ab95b760fdb6f24a27474c2a0e0f5f6be85568`), unchanged. Saves and cached prefixes from

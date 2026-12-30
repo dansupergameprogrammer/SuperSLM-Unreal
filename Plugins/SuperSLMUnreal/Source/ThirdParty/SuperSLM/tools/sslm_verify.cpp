@@ -111,6 +111,25 @@ int main(int argc, char** argv) {
 		}
 	}
 
+	// The BaseOrigin section (1.20.0) gets the parse the model maps run (ParseBaseOrigin, model.h):
+	// Load does not parse it either, and the attach tools write it, so a record every map refuses
+	// must not verify OK.
+	{
+		const SslmSectionView* origin_section = artifact.Section(SslmSectionType::BaseOrigin);
+		if (origin_section != nullptr) {
+			SslmBaseOrigin origin;
+			const char* why = nullptr;
+			if (!ParseBaseOrigin(origin_section->data, origin_section->byte_size, origin, &why)) {
+				std::ofstream out(manifest_path, std::ios::binary);
+				out << "{\n  \"schema\": \"sslm_proof_manifest_v1\",\n  \"status\": \"REJECTED\",\n"
+				    << "  \"reject_status\": \"BaseOriginRejected\",\n  \"diagnostic\": \"" << JsonEscape(why ? why : "")
+				    << "\"\n}\n";
+				std::fprintf(stderr, "REJECTED: BaseOriginRejected -- %s\n", why ? why : "");
+				return 1;
+			}
+		}
+	}
+
 	const std::string manifest = BuildProofManifestJson(artifact);
 
 	// The independent geometry cross-check is also this tool's own pass/fail

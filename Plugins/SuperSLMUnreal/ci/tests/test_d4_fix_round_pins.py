@@ -115,10 +115,10 @@ def test_local_tool_delta_is_manifested_and_disclosed():
         committed_contents[rel] = contents
         assert hashlib.sha256(contents).hexdigest() == entries[rel], rel
         assert name in version, f"local tool repair is not disclosed: {name}"
-    # Plugin 1.5: re-vendored at the v1.19.0 tag (JSON arrays in schemas, the -2 clean stop).
-    assert "Commit: 92ab95b760fdb6f24a27474c2a0e0f5f6be85568" in version
-    assert "Base release commit: 92ab95b760fdb6f24a27474c2a0e0f5f6be85568" in version
-    assert "Release status: published release v1.19.0" in version
+    # The 1.20.0 candidate (v1.19.1, delta prefix saves, the base origin record), until its tag is cut.
+    assert "Commit: ab4cc2c72c8c0e313946ff9450dcc710b621eddc" in version
+    assert "Base release commit: eb17486c901b16c2f24f56055f76ce9262d25abe" in version
+    assert "Release status: unreleased candidate -- SuperSLM claude/delta-1p20-s3 at ab4cc2c7" in version
     assert "sslm_seq_jump_forward" in version
     architecture = (REPO / "RepoDrafts" / "SuperSLMUnreal" / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
     assert "Five route-P witness tool files carry" in architecture

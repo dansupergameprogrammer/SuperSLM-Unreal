@@ -106,6 +106,12 @@ static const char* TypeName(SslmSectionType t) {
 		case SslmSectionType::ChatTemplate: return "ChatTemplate";
 		case SslmSectionType::UnicodeTables: return "UnicodeTables";
 		case SslmSectionType::SchemaMasks: return "SchemaMasks";
+		case SslmSectionType::CalibrationBand: return "CalibrationBand";
+		case SslmSectionType::DeltaFoldScales: return "DeltaFoldScales";
+		case SslmSectionType::UFoldScales: return "UFoldScales";
+		case SslmSectionType::DampedGreedyConstants: return "DampedGreedyConstants";
+		case SslmSectionType::QkChannelTable: return "QkChannelTable";
+		case SslmSectionType::BaseOrigin: return "BaseOrigin";
 	}
 	return "?";
 }

@@ -365,6 +365,14 @@ int main(int argc, char** argv) {
 		geo.kv_hidden_size = static_cast<uint64_t>(num_kv_heads) * model_view.config.head_dim;
 		geo.q_width = static_cast<uint64_t>(num_heads) * model_view.config.head_dim;  // T-2509
 		geo.base_artifact_hash = model_view.RawIntegrityHash();
+		// 1.20.0: the base's origin record, so an adapter converted against a file this base was
+		// derived from (sslm_attach_tokenizer.py, sslm_attach_schema.py) loads, as in sslm_adapter_map.
+		const char* origin_why = nullptr;
+		if (!model_view.ReadBaseOrigin(geo.base_origin, &origin_why)) {
+			std::fprintf(stderr, "FAILED at stage=adapter_load: the base's BaseOrigin section is malformed: %s\n",
+			             origin_why ? origin_why : "");
+			return 1;
+		}
 
 		const auto t_adapter_start = std::chrono::steady_clock::now();
 		std::string adapter_err;

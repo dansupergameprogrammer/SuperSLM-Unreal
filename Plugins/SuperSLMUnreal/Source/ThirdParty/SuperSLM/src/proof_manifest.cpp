@@ -282,10 +282,9 @@ const char* SectionTypeName(SslmSectionType t) {
 	// not catch before this restructuring ever touched the function --
 	// this was already a real gap, not one the restructure introduced, and
 	// it meant a proof manifest naming one of those four legitimate
-	// section types printed "Unknown" for it. Closed here by naming all
-	// twenty-one: same seventeen types return the string they always did,
-	// the four that used to fall through now return their own name, and
-	// only a value outside the enum entirely still falls through to
+	// section types printed "Unknown" for it. This function names every
+	// enumerator: each returns its own name, and
+	// only a value outside the enum entirely falls through to
 	// "Unknown".
 	if (t == SslmSectionType::Config) return "Config";
 	if (t == SslmSectionType::Provenance) return "Provenance";
@@ -309,6 +308,7 @@ const char* SectionTypeName(SslmSectionType t) {
 	if (t == SslmSectionType::UFoldScales) return "UFoldScales";
 	if (t == SslmSectionType::DampedGreedyConstants) return "DampedGreedyConstants";
 	if (t == SslmSectionType::QkChannelTable) return "QkChannelTable";
+	if (t == SslmSectionType::BaseOrigin) return "BaseOrigin";
 	return "Unknown";
 }
 

@@ -347,6 +347,116 @@ static void TestKnownSectionTypes() {
 	CHECK(IsKnownSectionType(static_cast<uint32_t>(SslmSectionType::DampedGreedyConstants)));
 	CHECK(!IsKnownSectionType(13u));   // gap in the enum (12 is now SigmoidLut, v2)
 	CHECK(!IsKnownSectionType(9999u)); // outside the set
+	// 1.20.0: BaseOrigin (44, ORG1) is known; 45 is the first value past the enum. Its dtype (Raw) is what
+	// ExpectedDtype answers for every type it does not name, so no check of it here can fail: the rule is graded
+	// where a wrong dtype is refused (tests/precache/e7_base_origin.cpp, AO6's Int32 section).
+	CHECK(IsKnownSectionType(44u));
+	CHECK(static_cast<uint32_t>(SslmSectionType::BaseOrigin) == 44u);
+	CHECK(!IsKnownSectionType(45u));
+}
+
+// 1.20.0 (D-SLM8601): the ORG1 parser (model.h), on payloads written here from docs/sslm_format.md's table.
+// The maps' use of it is graded by tests/precache/e7_base_origin.cpp and tests/precache-gpu/pcg_cell_base_origin.cpp.
+static void TestBaseOriginParser() {
+	using superslm::ParseBaseOrigin;
+	using superslm::SslmBaseOrigin;
+	const auto hash = [](uint8_t seed) {
+		std::array<uint8_t, superslm::kIntegrityHashBytes> h{};
+		for (size_t i = 0; i < h.size(); ++i) h[i] = static_cast<uint8_t>(seed * 31u + i * 7u + 1u);
+		return h;
+	};
+	const auto payload = [&](uint32_t version, uint32_t count, uint32_t reserved, uint32_t listed, const char* magic = "ORG1") {
+		std::vector<uint8_t> b(magic, magic + 4);
+		for (uint32_t v : {version, count, reserved})
+			for (int i = 0; i < 4; ++i) b.push_back(static_cast<uint8_t>(v >> (8 * i)));
+		for (uint32_t i = 0; i < listed; ++i) {
+			const auto h = hash(static_cast<uint8_t>(i));
+			b.insert(b.end(), h.begin(), h.end());
+		}
+		return b;
+	};
+	SslmBaseOrigin o;
+	const char* why = nullptr;
+	// Accepted: 1, 2 and 16 hashes, kept in order; Lists finds each and nothing else.
+	for (uint32_t n : {1u, 2u, 16u}) {
+		const std::vector<uint8_t> b = payload(1, n, 0, n);
+		why = nullptr;
+		CHECK_MSG(ParseBaseOrigin(b.data(), b.size(), o, &why) && o.count == n && why == nullptr, "ORG1 of %u hashes refused", n);
+		for (uint32_t i = 0; i < n; ++i) {
+			CHECK(o.ancestors[i] == hash(static_cast<uint8_t>(i)));
+			CHECK(o.Lists(hash(static_cast<uint8_t>(i))));
+		}
+		CHECK(!o.Lists(hash(static_cast<uint8_t>(n))));
+		CHECK(!o.Lists(std::array<uint8_t, superslm::kIntegrityHashBytes>{}));
+	}
+	// No record lists nothing, the all-zero hash included (the unused slots are zero).
+	CHECK(!SslmBaseOrigin{}.Lists(std::array<uint8_t, superslm::kIntegrityHashBytes>{}));
+	// A record that lists the all-zero hash lists it, and a one-entry record does not list its zero slots.
+	{
+		std::vector<uint8_t> b = payload(1, 2, 0, 2);
+		std::fill(b.begin() + 16, b.begin() + 48, uint8_t{0});
+		CHECK(ParseBaseOrigin(b.data(), b.size(), o) && o.Lists(std::array<uint8_t, superslm::kIntegrityHashBytes>{}));
+		const std::vector<uint8_t> one = payload(1, 1, 0, 1);
+		CHECK(ParseBaseOrigin(one.data(), one.size(), o) && !o.Lists(std::array<uint8_t, superslm::kIntegrityHashBytes>{}));
+	}
+	// Refused, each alone; `out` is left as "no record" and a reason is given.
+	struct Bad {
+		const char* name;
+		std::vector<uint8_t> bytes;
+	};
+	std::vector<Bad> bad = {
+	    {"magic", payload(1, 1, 0, 1, "ORG2")},
+	    {"version 0", payload(0, 1, 0, 1)},
+	    {"version 2", payload(2, 1, 0, 1)},
+	    {"count 0", payload(1, 0, 0, 0)},
+	    {"count 0 over one hash", payload(1, 0, 0, 1)},
+	    {"count 17", payload(1, 17, 0, 17)},
+	    {"count 2^32-1", payload(1, 0xFFFFFFFFu, 0, 1)},
+	    {"reserved", payload(1, 1, 1, 1)},
+	    // Each header word wrong in a higher byte alone (the low byte is the good value's).
+	    {"version 0x101", payload(0x101u, 1, 0, 1)},
+	    {"version 0x01000001", payload(0x01000001u, 1, 0, 1)},
+	    {"count 0x101 over one hash", payload(1, 0x101u, 0, 1)},
+	    {"count 0x10001 over one hash", payload(1, 0x10001u, 0, 1)},
+	    {"count 0x01000001 over one hash", payload(1, 0x01000001u, 0, 1)},
+	    {"reserved 0x100", payload(1, 1, 0x100u, 1)},
+	    {"reserved 0x01000000", payload(1, 1, 0x01000000u, 1)},
+	    {"count 2 over one hash", payload(1, 2, 0, 1)},
+	    {"count 1 over two hashes", payload(1, 1, 0, 2)},
+	    {"empty", {}},
+	};
+	{
+		std::vector<uint8_t> b = payload(1, 1, 0, 1);
+		b.pop_back();
+		bad.push_back({"short by one", b});
+		b = payload(1, 1, 0, 1);
+		b.push_back(0);
+		bad.push_back({"long by one", b});
+		b = payload(1, 1, 0, 1);
+		b.resize(15);
+		bad.push_back({"header cut to 15 bytes", b});
+		b = payload(1, 2, 0, 2);
+		std::copy(b.begin() + 16, b.begin() + 48, b.begin() + 48);
+		bad.push_back({"a repeated hash (adjacent)", b});
+		b = payload(1, 16, 0, 16);
+		std::copy(b.begin() + 16, b.begin() + 48, b.begin() + 16 + 15 * 32);
+		bad.push_back({"a repeated hash (first and last of sixteen)", b});
+		// Repeats the first entry takes no part in.
+		b = payload(1, 3, 0, 3);
+		std::copy(b.begin() + 48, b.begin() + 80, b.begin() + 80);
+		bad.push_back({"a repeated hash (second and third of three)", b});
+		b = payload(1, 16, 0, 16);
+		std::copy(b.begin() + 16 + 14 * 32, b.begin() + 16 + 15 * 32, b.begin() + 16 + 15 * 32);
+		bad.push_back({"a repeated hash (the last two of sixteen)", b});
+	}
+	for (const Bad& c : bad) {
+		o.count = 7;  // a stale value a failed parse must clear
+		why = nullptr;
+		const bool ok = ParseBaseOrigin(c.bytes.empty() ? nullptr : c.bytes.data(), c.bytes.size(), o, &why);
+		CHECK_MSG(!ok && o.count == 0 && why != nullptr && *why, "ORG1 with %s: accepted, or left a record or no reason", c.name);
+	}
+	// A null pointer with a plausible size is refused, not read.
+	CHECK(!ParseBaseOrigin(nullptr, 48, o));
 }
 
 // ---------------------------------------------------------------------------
@@ -29463,6 +29573,7 @@ int main(int argc, char** argv) {
 	TestSha256StreamingEverySplitMatchesPortable();
 	TestDtypeSizes();
 	TestKnownSectionTypes();
+	TestBaseOriginParser();
 
 	// --- Curie's S0 loader red suite (red-first). ---
 	TestRejectsBadMagic();

@@ -1,5 +1,5 @@
 // Slice MR6 (multi-row GPU plan rev 1.3.2, §5.2-§5.4; red-suite-mr6.md; rulings 37, 39, 40, 42, 42a, 43, 45, 48, 50, 51 and 53): the plugin's multi-row
-// scheduling, against the engine MR6 vendors (SuperSLM v1.19.0).
+// scheduling, against the engine MR6 vendors (the SuperSLM 1.20.0 candidate, ab4cc2c7).
 //   P4.4  bGpuMultiRow = false is 1.17's scheduling: one-row actions only, the same action trace for Exact as for Off,
 //         one prompt token per OneCall action; tokens equal the CPU's Off run.
 //   7.12  An adapter swap requested while a chunk is open waits for the close; the output equals the twin (the swap
@@ -869,9 +869,10 @@ bool FSuperSLMGpuMultiRowR40CarryTest::RunTest(const FString& Parameters)
 // gpu_rest_transitions_advance and gpu_rest_no_chain_finishes, XG20/XG32; P2.12; the shared halves of P2.7 and
 // P2.17). Pooled (the armed flag is readable), both paths, Exact with the switch on against the one-row twin: the
 // generation ends at its schema's end with the walk accepting, and on OneCall the end (the -2) is met in an Exact close
-// (§4.7 step 5); the sequence is armed after it. Plugin 1.5.0: that end is a clean stop (Complete / SchemaComplete, as
-// the CPU's), and a completed sequence still needs a reset before its next begin (D-SLM7946); the reset clears the armed
-// flag (K7): an empty-prompt
+// (§4.7 step 5); the sequence is armed after it. Plugin 1.5.0 (and D-SLM8600, plugin note PN-06, reversing ruling 53):
+// that end is a clean stop (Complete / SchemaComplete, as the CPU's), with no fault reason, and it can be saved as it
+// stands (the save equals the twin's). A completed sequence still needs a reset before its next begin (D-SLM7946); the
+// reset clears the armed flag (K7): an empty-prompt
 // begin after it faults by name as unarmed, as the twin's does; a second generation with a prompt (ending inside its
 // schema) equals the twin's; the armed flag and the final save equal the twin's. Then Exact over an adopted
 // prompt-only prefix (armed at the adopt), with no prompt, equals the twin's: the armed empty-prompt begin.
@@ -882,7 +883,7 @@ bool FSuperSLMGpuMultiRowR40RearmTest::RunTest(const FString& Parameters)
 	FMrCell C;
 	if (!C.Open(*this)) { return false; }
 	FSuperSLMGenerationRequest Req, Second;
-	// Req meets its schema's dead end on purpose (kMaxNew); Second ends inside its schema, so it can be saved (ruling 53).
+	// Req meets its schema's dead end on purpose (kMaxNew); Second ends inside its schema.
 	if (!MakeRequest(*this, C.Rig, kExact, kMaxNew, Req) ||
 		!MakeInSchemaRequest(*this, C.Rig, kExact, Second, SuperSLMSchemaJumpFixtures::PopulationPrompts()[2]) ||
 		!SeedExactDrafts(*this, C.Rig, Req)) { return false; }
@@ -891,7 +892,7 @@ bool FSuperSLMGpuMultiRowR40RearmTest::RunTest(const FString& Parameters)
 	bool bOk = true;
 	for (const EPath Path : { EPath::WholeToken, EPath::Sliced4 })
 	{
-		struct FArm { FGpuRun First, EmptyRun, SecondRun; int32 ArmedAfterFirst = -1, ArmedAfterReset = -1, ArmedAfterSecond = -1; TArray<uint8> Final; };
+		struct FArm { FGpuRun First, EmptyRun, SecondRun; int32 ArmedAfterFirst = -1, ArmedAfterReset = -1, ArmedAfterSecond = -1; TArray<uint8> AtDeadEnd, Final; };
 		FArm Arms[2]; // [0] the one-row twin, [1] multi-row
 		for (int32 Multi = 1; Multi >= 0; --Multi)
 		{
@@ -912,7 +913,10 @@ bool FSuperSLMGpuMultiRowR40RearmTest::RunTest(const FString& Parameters)
 			A.ArmedAfterFirst = FSuperSLMPagedGpuTestSeam::SequenceArmed(*C.Rig.Gpu, A.First.Sequence);
 			bOk &= TestEqual(*(Arm + TEXT(": armed after the dead end (the close sets ready_for_logits)")), A.ArmedAfterFirst, 1);
 			// Plugin 1.5.0: the schema's end left the sequence Complete, as the CPU's; a begin still needs a reset first.
+			// D-SLM8600 (PN-06): it has no fault reason, and it can be saved as it stands.
 			bOk &= TestEqual(*(Arm + TEXT(": the schema's end is a clean stop")), (uint8)A.First.Phase, (uint8)ESuperSLMSequencePhase::Complete);
+			bOk &= TestEqual(*(Arm + TEXT(": no fault reason")), (uint8)A.First.Fault, (uint8)ESuperSLMGpuFaultReason::None);
+			bOk &= Save(*this, C.Rig, A.First.Sequence, A.AtDeadEnd);
 			const ESuperSLMGpuDecodePath DPath = DecodePathOf(Path);
 			if (!SuperSLMPagingGpuFixtures::ResetAndWait(*this, *C.Rig.Gpu, A.First.Sequence, DPath)) { ReturnAndSettle(C.Rig, A.First.Sequence); return false; }
 			A.ArmedAfterReset = FSuperSLMPagedGpuTestSeam::SequenceArmed(*C.Rig.Gpu, A.First.Sequence);
@@ -929,6 +933,7 @@ bool FSuperSLMGpuMultiRowR40RearmTest::RunTest(const FString& Parameters)
 		}
 		const FString P = PathName(Path);
 		bOk &= SameGpuEnding(*this, Arms[1].First, Arms[0].First, P + TEXT(": the first generation equals the twin's"));
+		bOk &= RequireSameLiveSave(*this, C.Rig, Arms[1].AtDeadEnd, Arms[0].AtDeadEnd, P + TEXT(": the save at the finished schema equals the twin's"));
 		bOk &= SameGpuEnding(*this, Arms[1].EmptyRun, Arms[0].EmptyRun, P + TEXT(": the empty-prompt generation after the reset equals the twin's"));
 		bOk &= TestEqual(*(P + TEXT(": its fault reason equals the twin's")), (uint8)Arms[1].EmptyRun.Fault, (uint8)Arms[0].EmptyRun.Fault);
 		bOk &= SameGpuEnding(*this, Arms[1].SecondRun, Arms[0].SecondRun, P + TEXT(": the second generation equals the twin's"));
@@ -966,13 +971,132 @@ bool FSuperSLMGpuMultiRowR40RearmTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+// PN-01 (1.5.0). A prompt that follows an adopted prefix is read by rows. Through 1.4.0 an armed sequence (armed at the
+// adopt) read its whole prompt one row per action, about eight times slower per token than a fresh sequence. Pooled,
+// both paths, Off: the multi-row arm reads the suffix in chunks and its tokens equal the one-row twin's and the CPU's
+// run of the whole prompt; the armed flag at the end and the final save equal the twin's. A one-token suffix stays
+// one-row work (it keeps the ready flag and takes the armed finish). Then a save while the first chunk after the adopt
+// is open: the abandon re-arms the sequence, so the blob restores armed, and both the saved run and the restored run
+// give the never-saved run's tokens.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSuperSLMGpuMultiRowPn01PromptAfterAdoptTest, "SuperSLM.MultiRow.MR6.PN01.PromptAfterAdoptReadsByRows",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FSuperSLMGpuMultiRowPn01PromptAfterAdoptTest::RunTest(const FString& Parameters)
+{
+	FMrCell C;
+	if (!C.Open(*this)) { return false; }
+	FSuperSLMGenerationRequest Req;
+	FRunResult Cpu;
+	if (!MakeRequest(*this, C.Rig, kOff, kMr6MaxNew, Req, LongPrompt()) || !RunCpu(*this, C.Rig, Req, kOff, Cpu)) { return false; }
+	const int32 PromptLen = Req.PromptTokens.Num();
+	if (!TestTrue(*FString::Printf(TEXT("precondition: the prompt is long enough to split (%d tokens)"), PromptLen), PromptLen >= 30)) { return false; }
+	bool bOk = true;
+	// Adopts a prefix of the prompt's first PrefixLen tokens on a vended sequence; the request left is the suffix.
+	const auto Adopt = [&](EPath Path, bool bMulti, int32 PrefixLen, FGpuRun& Run, FSuperSLMGenerationRequest& Suffix) -> bool
+	{
+		FSuperSLMGpuRuntimeConfig Cfg;
+		if (!MrConfig(*this, Path, bMulti, Cfg, 512)) { return false; }
+		Cfg.PrefixBlockCount = 1;
+		Cfg.K = FMath::Max(Cfg.K, Cfg.BlockCount + 1);
+		if (!ConfigureGpu(*this, C.Rig, Cfg)) { return false; }
+		TArray<int32> PrefixTokens(Req.PromptTokens.GetData(), PrefixLen);
+		Suffix = Req;
+		Suffix.PromptTokens.RemoveAt(0, PrefixLen);
+		FSuperSLMPrefix Prefix;
+		FString Error;
+		if (!TestEqual(*FString::Printf(TEXT("GPU CreatePrefix of %d tokens (%s)"), PrefixLen, *Error),
+			(uint8)C.Rig.Gpu->CreatePrefix(PrefixTokens, C.Rig.Schema, ESuperSLMSpanKind::Prompt, Prefix, &Error), (uint8)ESuperSLMPrefixResult::Success) ||
+			!SuperSLMPagingGpuFixtures::WaitPrefixReady(*this, *C.Rig.Gpu, Prefix)) { return false; }
+		Run = FGpuRun();
+		if (!Vend(*this, C.Rig, Path, Run) || !SuperSLMPagingGpuFixtures::AdoptAndWait(*this, *C.Rig.Gpu, Run.Sequence, Prefix)) { return false; }
+		return TestEqual(TEXT("the sequence is armed after the adopt"), FSuperSLMPagedGpuTestSeam::SequenceArmed(*C.Rig.Gpu, Run.Sequence), 1);
+	};
+	for (const EPath Path : { EPath::WholeToken, EPath::Sliced4 })
+	{
+		// 20 suffix tokens: chunks of 8, 8 and 4. 1 suffix token: one-row work on both arms.
+		for (const int32 SuffixLen : { 20, 1 })
+		{
+			const FString P = FString::Printf(TEXT("%s, %d suffix tokens"), PathName(Path), SuffixLen);
+			TArray<int32> Tokens[2];
+			int32 Armed[2] = { -1, -1 };
+			TArray<uint8> Final[2];
+			for (int32 Multi = 1; Multi >= 0; --Multi)
+			{
+				FGpuRun Run;
+				FSuperSLMGenerationRequest Suffix;
+				if (!Adopt(Path, Multi != 0, PromptLen - SuffixLen, Run, Suffix)) { return false; }
+				const FSuperSLMGpuSequence Seq = Run.Sequence;
+				TArray<FAct> Acts;
+				if (!RunOn(*this, C.Rig, Seq, Suffix, Run, Acts)) { return false; }
+				const FString Arm = P + (Multi ? TEXT(", multi-row") : TEXT(", one-row twin"));
+				bOk &= TestEqual(*(Arm + TEXT(": the actions consumed the whole suffix")), PromptConsumed(Acts), SuffixLen);
+				if (Multi && SuffixLen >= 2)
+				{
+					bOk &= RequireChunks(*this, Acts, Arm);
+					int32 ByRows = 0;
+					for (const FAct& A : Acts) { ByRows += A.Kind == EKind::PromptRows ? A.PromptTokensConsumed : 0; }
+					bOk &= TestEqual(*(Arm + TEXT(": every suffix token was read in a chunk (8, 8, 4)")), ByRows, SuffixLen);
+				}
+				else
+				{
+					bOk &= RequireOneRowOnly(*this, Acts, Arm);
+				}
+				Tokens[Multi] = Run.Tokens;
+				Armed[Multi] = FSuperSLMPagedGpuTestSeam::SequenceArmed(*C.Rig.Gpu, Seq);
+				bOk &= Save(*this, C.Rig, Seq, Final[Multi]);
+				ReturnAndSettle(C.Rig, Seq);
+			}
+			bOk &= TestTrue(*(P + TEXT(": tokens were produced")), Tokens[1].Num() > 0);
+			bOk &= TestEqual(*(P + TEXT(": tokens equal the one-row twin's")), Tokens[1], Tokens[0]);
+			bOk &= TestEqual(*(P + TEXT(": tokens equal the CPU's run of the whole prompt")), Tokens[1], Cpu.Tokens);
+			bOk &= TestEqual(*(P + TEXT(": the armed flag at the end equals the twin's")), Armed[1], Armed[0]);
+			bOk &= RequireSameLiveSave(*this, C.Rig, Final[1], Final[0], P + TEXT(": the final blob equals the twin's"));
+		}
+	}
+	// A save while the first chunk after the adopt is open.
+	{
+		const int32 SuffixLen = 20;
+		FGpuRun Before;
+		FSuperSLMGenerationRequest Suffix;
+		if (!Adopt(EPath::Sliced4, true, PromptLen - SuffixLen, Before, Suffix)) { return false; }
+		const FSuperSLMGpuSequence Seq = Before.Sequence;
+		Before = FGpuRun();
+		Before.Sequence = Seq;
+		FMr::StartRecording(*C.Rig.Gpu);
+		if (!Drive(*this, C.Rig, Suffix, Before, [&]() { return FMr::IsChunkOpen(*C.Rig.Gpu, Seq); })) { ReturnAndSettle(C.Rig, Seq); return false; }
+		if (!TestTrue(TEXT("mid-chunk save: the run stopped with its first chunk open"),
+			FMr::IsChunkOpen(*C.Rig.Gpu, Seq) && !IsEnded(*C.Rig.Gpu, Seq) && PromptConsumed(ActionsOf(*C.Rig.Gpu, Seq.Id)) <= 8))
+		{
+			ReturnAndSettle(C.Rig, Seq);
+			return false;
+		}
+		TArray<uint8> Mid;
+		if (!Save(*this, C.Rig, Seq, Mid)) { ReturnAndSettle(C.Rig, Seq); return false; }
+		int64 MidContext = -1;
+		bOk &= TestTrue(TEXT("mid-chunk save: the blob's context is read"), FMr::GetSaveContextUsed(Mid, MidContext));
+		bOk &= TestEqual(TEXT("mid-chunk save: the blob holds the adopted prefix only (the chunk's rows were abandoned)"), MidContext, static_cast<int64>(PromptLen - SuffixLen));
+		// The saved run goes on: it re-opens the chunk and ends with the CPU's tokens.
+		bOk &= TestTrue(TEXT("mid-chunk save: the saved run ends"), Finish(C.Rig, Before));
+		bOk &= TestEqual(TEXT("mid-chunk save: the saved run's tokens equal the CPU's"), Before.Tokens, Cpu.Tokens);
+		ReturnAndSettle(C.Rig, Seq);
+		FGpuRun After;
+		if (!TestEqual(TEXT("mid-chunk save: the blob restores"), (uint8)Restore(C.Rig, Mid, After.Sequence), (uint8)ESuperSLMRestoreResult::Success)) { return false; }
+		bOk &= TestEqual(TEXT("mid-chunk save: the restored sequence is armed (the abandon restored the ready flag)"),
+			FSuperSLMPagedGpuTestSeam::SequenceArmed(*C.Rig.Gpu, After.Sequence), 1);
+		bOk &= TestTrue(TEXT("mid-chunk save: the restored run ends"), Finish(C.Rig, After));
+		bOk &= TestEqual(TEXT("mid-chunk save: the restored run's tokens equal the CPU's"), After.Tokens, Cpu.Tokens);
+		ReturnAndSettle(C.Rig, After.Sequence);
+	}
+	return bOk;
+}
+
 // R40.4 The restore's armed flag (re-points P2H.3's gpu_rest_on_restore and the dedicated restore's "TS.bArmed from the
 // getter", and gpu_rest_begin's armed start). OneCall, Exact with the switch on. Two saved states: not armed, MaxNewTokens
 // on a produced token (dedicated and pooled); and armed (pooled, where the flag is readable). Under ruling 53 a dead end
 // was a fault and could not be saved, so the armed state here is a sequence that adopted a prompt-only prefix (armed at
 // the adopt, K7) and has not begun. A save at a schema's clean end (plugin 1.5.0) is saved and restored by
 // SuperSLM.SchemaCleanStop.P9 (and P2-P4's restore), which check the restored ending and stop reason on a dedicated
-// slot, not the armed flag; no cell restores the armed flag from such a save. The save is version 1; a restore saved again
+// slot, not the armed flag; R40.3 saves at the schema's end itself and requires the save to equal the one-row twin's;
+// no cell restores the armed flag from such a save. The save is version 1; a restore saved again
 // gives the same bytes (the armed word survives); on the pooled slot the restored flag equals the saved sequence's (1
 // and 0); and a second generation from the restored sequence equals one from the saved sequence, tokens and final save.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSuperSLMGpuMultiRowR40RestoreArmedTest, "SuperSLM.MultiRow.MR6.R40_4.ExactRestoreKeepsTheArmedFlag",
@@ -1002,8 +1126,8 @@ bool FSuperSLMGpuMultiRowR40RestoreArmedTest::RunTest(const FString& Parameters)
 			Joined.MaxNewTokens = Probe.Tokens.Num() - 1;
 			if (!RunCpu(*this, C.Rig, Joined, kOff, Probe)) { return false; }
 		}
-		if (!TestEqual(*FString::Printf(TEXT("precondition: over the prefix, Second's MaxNewTokens %d ends inside the schema"), Joined.MaxNewTokens),
-			(uint8)Probe.Phase, (uint8)ESuperSLMSequencePhase::Complete)) { return false; }
+		if (!TestTrue(*FString::Printf(TEXT("precondition: over the prefix, Second's MaxNewTokens %d ends inside the schema"), Joined.MaxNewTokens),
+			Probe.Phase == ESuperSLMSequencePhase::Complete && Probe.Outcome != ESuperSLMDecodeOutcome::SchemaComplete)) { return false; }
 		SecondOverPrefix.MaxNewTokens = Joined.MaxNewTokens;
 	}
 	bool bOk = true;
@@ -3236,7 +3360,7 @@ bool FSuperSLMGpuMultiRowR51F1Test::RunTest(const FString& Parameters)
 	if (!C.Open(*this)) { return false; }
 	FSuperSLMGenerationRequest Req;
 	FRunResult Cpu;
-	// Ruling 53: the request ends inside its schema, so "not faulted" grades F1 and not the schema's dead end.
+	// The request ends inside its schema (MakeInSchemaRequest), so the run ends on a produced token.
 	if (!MakeInSchemaRequest(*this, C.Rig, kExact, Req) || !RunCpu(*this, C.Rig, Req, kOff, Cpu) || !SeedExactDrafts(*this, C.Rig, Req)) { return false; }
 	FSuperSLMGpuRuntimeConfig Cfg;
 	if (!CalConfig(*this, EPath::WholeToken, true, Cfg)) { return false; }
@@ -4565,7 +4689,7 @@ bool FSuperSLMGpuMultiRowE14WholeTokenBilledTest::RunTest(const FString& Paramet
 		!TestEqual(*FString::Printf(TEXT("precondition: l(1) at position %lld is L: OneCall runs whole tokens"), FarPos), static_cast<int64>(FMr::GetOneRowLayersAt(Gpu, FarPos)),
 			static_cast<int64>(L))) { return false; }
 
-	// Ruling 59.3: the whole-token agent's MaxNew is trimmed inside its schema, as the MB6 probe does (ruling 53): a probe
+	// Ruling 59.3: the whole-token agent's MaxNew is trimmed inside its schema, as the MB6 probe does: a probe
 	// run of the same prompt (tokens never depend on the path, P4.4) that meets the dead end after N tokens gives MaxNew
 	// N - 1, so the graded run ends on MaxNewTokens on a produced token.
 	int32 OneNew = kOneNew;

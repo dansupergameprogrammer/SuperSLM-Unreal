@@ -59,7 +59,8 @@ namespace
 }
 
 USuperSLMLoadModelAsyncAction* USuperSLMLoadModelAsyncAction::LoadSuperSLMModelAsync(UObject* WorldContextObject, USuperSLMModel* InModel,
-	bool bInConfigureGpu, int32 InPoolSize, float InCpuTickBudgetMs, float InGpuTickBudgetMs, float InSequenceLifecycleBudgetMs, int32 InPrefixBlockCount, int32 InSequenceBudget)
+	bool bInConfigureGpu, int32 InPoolSize, float InCpuTickBudgetMs, float InGpuTickBudgetMs, float InSequenceLifecycleBudgetMs, int32 InPrefixBlockCount, int32 InSequenceBudget,
+	int32 InGpuContextCap, int32 InRestoreHeadroomBlocks)
 {
 	USuperSLMLoadModelAsyncAction* Action = NewObject<USuperSLMLoadModelAsyncAction>();
 	Action->Model = InModel;
@@ -69,6 +70,8 @@ USuperSLMLoadModelAsyncAction* USuperSLMLoadModelAsyncAction::LoadSuperSLMModelA
 	Action->PoolSize = InPoolSize;
 	Action->PrefixBlockCount = InPrefixBlockCount;
 	Action->SequenceBudget = InSequenceBudget;
+	Action->GpuContextCap = InGpuContextCap;
+	Action->RestoreHeadroomBlocks = InRestoreHeadroomBlocks;
 	Action->CpuTickBudgetMs = InCpuTickBudgetMs;
 	Action->GpuTickBudgetMs = InGpuTickBudgetMs;
 	Action->SequenceLifecycleBudgetMs = InSequenceLifecycleBudgetMs;
@@ -125,6 +128,7 @@ void USuperSLMLoadModelAsyncAction::Activate()
 	Config.BlockCount = PoolSize;
 	Config.PrefixBlockCount = PrefixBlockCount;
 	Config.SequenceBudget = SequenceBudget;
+	Config.RestoreHeadroomBlocks = RestoreHeadroomBlocks;
 	Config.SequenceLifecycleBudgetMs = SequenceLifecycleBudgetMs;
 	Config.TickBudgetMs = CpuTickBudgetMs;
 
@@ -182,9 +186,12 @@ void USuperSLMLoadModelAsyncAction::OnCpuConfigured(const FSuperSLMConfigureRepo
 void USuperSLMLoadModelAsyncAction::BeginGpu(int32 K, bool bRetryAtMinimumK)
 {
 	FSuperSLMGpuRuntimeConfig Config;
-	Config.ContextCap = ContextCap;
+	// 0 is the model's own cap; any other value goes to Configure() as given (it refuses one that is negative
+	// or above the artifact's context_cap, by name).
+	Config.ContextCap = GpuContextCap != 0 ? static_cast<int64>(GpuContextCap) : ContextCap;
 	Config.BlockCount = PoolSize;
 	Config.SequenceBudget = SequenceBudget;
+	Config.RestoreHeadroomBlocks = RestoreHeadroomBlocks;
 	Config.PrefixBlockCount = SequenceBudget > 0 ? PrefixBlockCount : 0;
 	Config.DispatchBudget = kMaxDispatchesPerLayer * static_cast<uint32>(NumHiddenLayers);
 	Config.K = K;

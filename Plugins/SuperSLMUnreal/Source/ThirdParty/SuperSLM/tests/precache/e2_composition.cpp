@@ -108,8 +108,9 @@ void CrossBuild91() {
 PKV_CELL("9.1/E2", "E1", CrossBuild91);
 
 void Ordinals716() {
-    // Schema skip-ahead on the GPU (1.17.0) appends two names after the producer status, which keeps 30.
-    PKV_CHECK_EQ(int(SSLM_STATUS_NEXT_FREE),33);
+    // Schema skip-ahead on the GPU (1.17.0) appends two names after the producer status, which keeps 30;
+    // 1.20.0 appends SSLM_RESTORE_PARENT_MISMATCH at 33 (delta prefix saves), so the sentinel is 34.
+    PKV_CHECK_EQ(int(SSLM_STATUS_NEXT_FREE),34);
     PKV_CHECK_EQ(int(SSLM_KV_BUDGET_EXCEEDED),29);
 #ifdef SSLM_HAS_PREFIX_SAVE_ABI
     PKV_CHECK_EQ(int(SSLM_RESTORE_PRODUCER_MISMATCH),30);

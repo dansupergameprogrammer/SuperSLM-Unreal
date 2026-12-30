@@ -475,6 +475,10 @@ int main(int argc, char** argv) {
 		geo.kv_hidden_size = static_cast<uint64_t>(base_model.num_kv_heads) * base_model.view.config.head_dim;
 		geo.q_width = static_cast<uint64_t>(base_model.num_heads) * base_model.view.config.head_dim;  // T-2509
 		geo.base_artifact_hash = base_model.view.RawIntegrityHash();
+		if (!base_model.view.ReadBaseOrigin(geo.base_origin)) {  // 1.20.0: the base's origin record
+			std::fprintf(stderr, "FAILED: the base's BaseOrigin section is malformed\n");
+			return 1;
+		}
 
 		AdapterHandle h;
 		std::string err;

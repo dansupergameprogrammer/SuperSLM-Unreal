@@ -19,10 +19,10 @@
 
 ## 1. Prerequisites
 
-- Unreal Engine 5.8.
+- Unreal Engine 5.9.
 - Windows x64, the only verified platform at 1.0. For the GPU backend, a D3D12 GPU.
-- The C++ toolchain Unreal Engine 5.8 requires on Windows (Visual Studio with its C++ game
-  development workload, at the version Epic's 5.8 documentation lists), since the plugin compiles
+- The C++ toolchain Unreal Engine 5.9 requires on Windows (Visual Studio with its C++ game
+  development workload, at the version Epic's 5.9 documentation lists), since the plugin compiles
   from source (it includes SuperSLM's sources; nothing else is downloaded).
 - The Windows 10/11 SDK's DirectX Shader Compiler (`dxc.exe`), which the build uses to compile the
   GPU backend's compute shaders. The build looks under `Windows Kits\10\bin`; set `SUPERSLM_DXC`
@@ -108,7 +108,8 @@ exact signatures.
    `Sequence N faulted: <reason>` (`GPU sequence N faulted: <reason>` on the GPU).
    `GetLastDecodeOutcome` does not carry it: on a faulted sequence it names only a schema dead
    end (`SchemaDeadEnd`) or a released sequence (`SequenceNoLongerValid`), and reads
-   `Generating` for every other fault. On the GPU, `GetLastFaultReason` also says whether the
+   `Generating` for every other fault. A schema-bound generation whose output is complete ends
+   `Complete` with the outcome `SchemaComplete`: that is its normal ending, not a fault. On the GPU, `GetLastFaultReason` also says whether the
    fault is recoverable or the device was lost. The work runs on a worker
    thread, never on the game thread. Turn the finished tokens back into text with
    `SuperSLM::DetokenizeTokens(Model, Tokens, Text, Error)`, on the game thread.

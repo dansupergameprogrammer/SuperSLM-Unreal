@@ -2,6 +2,7 @@
 
 #include "SuperSLMBuildPrefixesCommandlet.h"
 
+#include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "HAL/PlatformProcess.h"
 #include "Misc/CString.h"
@@ -12,7 +13,6 @@
 #include "SuperSLMPrefixSetTools.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
-#include "AssetRegistry/AssetData.h"
 #include "Modules/ModuleManager.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSuperSLMBuildPrefixes, Log, All);

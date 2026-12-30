@@ -25,8 +25,15 @@ import sys
 from pathlib import Path
 
 import sslm_format as F
-import sslm_model_writer as W
 from unicode_tables import Unicode
+
+
+def _model_writer():
+    """sslm_model_writer, imported only where an artifact is emitted: it needs numpy, and reading a checkpoint's
+    tokenizer into tables (TokenizerTables, which the schema tools use) does not.
+    """
+    import sslm_model_writer
+    return sslm_model_writer
 
 # The pattern this converter and the runtime implement (documented, pinned for v1).
 PRETOK_PATTERN = (
@@ -501,7 +508,7 @@ class TokenizerTables:
             # SigmoidLut is required from v2 regardless of which converter emitted
             # the bytes. Without this, the C++ loader's version-indexed schema check
             # rejects every tokenizer-only artifact this converter produces.
-            F.Section(F.SectionType.SIGMOID_LUT, W.write_sil1()),
+            F.Section(F.SectionType.SIGMOID_LUT, _model_writer().write_sil1()),
         ]
         return F.write_artifact(out_path, sections)
 

@@ -4,8 +4,10 @@
 #include "SuperSLMModel.h"
 #include "SuperSLMRuntimeRegistry.h"
 
+#include "HAL/CriticalSection.h"
 #include "HAL/PlatformTime.h"
 #include "HAL/UnrealMemory.h"
+#include "Misc/ScopeLock.h"
 
 #include "superslm/sslm_abi.h"
 
@@ -19,11 +21,23 @@ namespace
 	constexpr SIZE_T kMeasureBytes = 128ull * 1024 * 1024;
 	constexpr int32 kTimedPasses = 5;
 
-	double Median(TArray<double>& Values)
+	// The fastest pass. Other work on the machine can only slow a pass, so the fastest of them is the closest
+	// reading of what the memory can do; a median moved with the load at configure time and refused, on a busy
+	// machine, a model the same machine accepted when quiet (FrozenHearts plugin note PN-02).
+	double Fastest(const TArray<double>& Values)
 	{
-		Values.Sort();
-		return Values[Values.Num() / 2];
+		double Best = Values[0];
+		for (const double V : Values)
+		{
+			Best = FMath::Min(Best, V);
+		}
+		return Best;
 	}
+
+	// The best bandwidths measured in this process, for the same reason: a later Configure on a busier machine
+	// does not price the same memory lower. Guarded: Configure runs off the game thread too.
+	FCriticalSection GBestBandwidthLock;
+	SuperSLMLifecycleMeasure::FBandwidths GBestBandwidths;
 }
 
 namespace SuperSLMLifecycleMeasure
@@ -61,15 +75,21 @@ namespace SuperSLMLifecycleMeasure
 		}
 		FMemory::Free(Write);
 
-		const double WriteMedian = Median(WriteSeconds);
-		const double CopyMedian = Median(CopySeconds);
-		if (WriteMedian > 0.0)
+		const double WriteFastest = Fastest(WriteSeconds);
+		const double CopyFastest = Fastest(CopySeconds);
+		if (WriteFastest > 0.0)
 		{
-			Out.WriteBytesPerSec = static_cast<double>(kMeasureBytes) / WriteMedian;
+			Out.WriteBytesPerSec = static_cast<double>(kMeasureBytes) / WriteFastest;
 		}
-		if (CopyMedian > 0.0)
+		if (CopyFastest > 0.0)
 		{
-			Out.CopyBytesPerSec = static_cast<double>(Half) / CopyMedian;
+			Out.CopyBytesPerSec = static_cast<double>(Half) / CopyFastest;
+		}
+		{
+			FScopeLock Lock(&GBestBandwidthLock);
+			GBestBandwidths.WriteBytesPerSec = FMath::Max(GBestBandwidths.WriteBytesPerSec, Out.WriteBytesPerSec);
+			GBestBandwidths.CopyBytesPerSec = FMath::Max(GBestBandwidths.CopyBytesPerSec, Out.CopyBytesPerSec);
+			Out = GBestBandwidths;
 		}
 		return Out;
 	}

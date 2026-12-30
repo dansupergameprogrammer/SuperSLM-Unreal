@@ -480,6 +480,54 @@ SslmModelStatus ValidateAmplifyingFoldBaseHash(const std::array<uint8_t, kIntegr
                                                 const std::array<uint8_t, kIntegrityHashBytes>& actual,
                                                 std::string* err);
 
+// --- BaseOrigin / ORG1 (1.20.0, D-SLM8601) -------------------------------------------------------
+//
+// A base artifact may record the files it was derived from. The attach tools write a new file,
+// whose integrity hash is new, though every byte an adapter depends on is the base's; the record
+// lets an adapter converted against an earlier file map on the later one. Section bytes,
+// little-endian (docs/sslm_format.md "Base origin record"):
+//
+//   0   4       magic 'ORG1'
+//   4   4       version, 1
+//   8   4       count N, 1..kBaseOriginMaxAncestors
+//   12  4       reserved, 0
+//   16  32 x N  ancestor integrity hashes, oldest first
+//
+// The section is exactly 16 + 32 x N bytes and no hash appears twice. The record is an assertion
+// by the tool that wrote the file: the integrity hash protects it from corruption, not from
+// forgery, exactly as it protects the 32-byte base hash inside an adapter.
+//
+// The identity of a model for sequence saves, prefix blobs and the prefix cache is the file's own
+// integrity hash and never a listed ancestor.
+inline constexpr uint8_t kBaseOriginMagic[4] = {'O', 'R', 'G', '1'};
+inline constexpr uint32_t kBaseOriginVersion = 1;
+inline constexpr uint32_t kBaseOriginMaxAncestors = 16;
+inline constexpr uint64_t kBaseOriginHeaderBytes = 16;
+
+// A parsed record: `count` ancestors, oldest first; count == 0 is "no record". Holds no pointer
+// into the artifact, so it outlives the view it was read from.
+struct SslmBaseOrigin {
+	uint32_t count = 0;
+	std::array<std::array<uint8_t, kIntegrityHashBytes>, kBaseOriginMaxAncestors> ancestors{};
+
+	// True iff `hash` is one of the `count` listed ancestors.
+	bool Lists(const std::array<uint8_t, kIntegrityHashBytes>& hash) const noexcept {
+		for (uint32_t i = 0; i < count && i < kBaseOriginMaxAncestors; ++i) {
+			if (ancestors[i] == hash) return true;
+		}
+		return false;
+	}
+};
+
+// Parse an ORG1 payload. Returns false, with `out` reset to "no record" and `*why` (when given)
+// pointing at a static description, on a wrong magic, a version other than 1, a count of 0 or
+// above kBaseOriginMaxAncestors, a non-zero reserved word, a size other than 16 + 32 x count, or
+// a hash listed twice. Allocates nothing. It is not in the export slot (api.h): the slot holds
+// exactly the symbols a sibling module consumes (tests/t2807-api-slot, cell X2), and none calls
+// this one or SslmModelView::ReadBaseOrigin, which is inline and calls it.
+bool ParseBaseOrigin(const uint8_t* data, uint64_t byte_size, SslmBaseOrigin& out,
+                     const char** why = nullptr) noexcept;
+
 // Parse the CFG1 Config section into `out`. The section must already be validated by
 // SslmArtifact. Rejects (fails closed, `out` left default) on a wrong size/magic/version,
 // a zero dimension, an out-of-range enum/bool, or a nonzero reserved field — the §11
@@ -686,6 +734,17 @@ struct SslmModelView {
 	// the second parse/SHA-256 pass to get it.
 	std::array<uint8_t, kIntegrityHashBytes> RawIntegrityHash() const noexcept {
 		return backing_.RawIntegrityHash();
+	}
+
+	// This artifact's base origin record (1.20.0, ParseBaseOrigin above). No BaseOrigin section:
+	// true, and `out` is "no record". A section: ParseBaseOrigin's result. SslmModel::Load does
+	// not parse the record; the model maps do (sslm_model_map, sslm_gpu_model_map), and refuse a
+	// malformed one.
+	bool ReadBaseOrigin(SslmBaseOrigin& out, const char** why = nullptr) const noexcept {
+		out = SslmBaseOrigin{};
+		const SslmSectionView* section = backing_.Section(SslmSectionType::BaseOrigin);
+		if (!section) return true;
+		return ParseBaseOrigin(section->data, section->byte_size, out, why);
 	}
 
 private:

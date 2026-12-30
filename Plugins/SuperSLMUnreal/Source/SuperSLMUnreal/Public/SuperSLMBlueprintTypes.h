@@ -234,7 +234,8 @@ struct SUPERSLMUNREAL_API FSuperSLMGenerationRequestBP
 	 * Token ids that end generation. The model file records none, so the game supplies them: for
 	 * Qwen2.5-Instruct, 151645 and 151643. With a schema bound they never end it, because the schema
 	 * excludes every special id: generation ends when the schema allows no next token, which is
-	 * reported as Schema Dead End whether the output is complete there or not, or at MaxNewTokens.
+	 * reported as Schema Complete (the sequence Complete) when the output is complete there and as
+	 * Schema Dead End (the sequence Faulted) when it is not, or at MaxNewTokens.
 	 * Empty, with no schema bound: generation stops only at MaxNewTokens.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SuperSLM")

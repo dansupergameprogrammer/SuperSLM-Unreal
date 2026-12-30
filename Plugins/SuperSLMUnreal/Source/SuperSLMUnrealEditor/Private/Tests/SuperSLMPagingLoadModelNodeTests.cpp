@@ -15,6 +15,7 @@
 #include "SuperSLMConfigureTestAccess.h"
 #include "SuperSLMGpuSubsystem.h"
 #include "SuperSLMLoadModelAsyncAction.h"
+#include "SuperSLMModelInspector.h"
 #include "SuperSLMPagedTestSeam.h"
 #include "SuperSLMSubsystem.h"
 #include "Tests/AutomationCommon.h"
@@ -28,7 +29,10 @@ namespace SuperSLMPagingLoadNodeTests
 	constexpr int32 PoolSize = 2;
 	constexpr int32 Budget = 512;
 
-	enum class ECase : uint8 { DefaultLegacy, BudgetAndPrefixes, PrefixAtActivate, PrefixDuringCpu };
+	enum class ECase : uint8 { DefaultLegacy, BudgetAndPrefixes, PrefixAtActivate, PrefixDuringCpu, GpuCapAndHeadroom };
+	// PN-04's case: the GPU runs at a context cap below the artifact's, with two restore headroom blocks.
+	constexpr int32 SmallGpuCap = 1024;
+	constexpr int32 HeadroomBlocks = 2;
 	enum class EStage : uint8 { InitialLoad, SavingHolders, BuildingCapacityPrefixes, BuildingGuardPrefix, SecondLoad };
 
 	struct FState
@@ -103,6 +107,40 @@ namespace SuperSLMPagingLoadNodeTests
 		S.StageStarted = FPlatformTime::Seconds();
 	}
 
+	// PN-04: the two appended parameters, given.
+	void StartLoadWithGpuCap(FState& S, USuperSLMModel* Model, int32 PrefixBlocks, int32 GpuCap, int32 Headroom)
+	{
+		S.Listener->Reset();
+		USuperSLMLoadModelAsyncAction* Action = USuperSLMLoadModelAsyncAction::LoadSuperSLMModelAsync(S.World->GetTestWorld(), Model,
+			true, PoolSize, 100000.0f, 100000.0f, 100000.0f, PrefixBlocks, Budget, GpuCap, Headroom);
+		Action->Loaded.AddDynamic(S.Listener.Get(), &USuperSLMLoadModelTestListener::OnLoaded);
+		Action->Failed.AddDynamic(S.Listener.Get(), &USuperSLMLoadModelTestListener::OnFailed);
+		Action->Activate();
+		S.StageStarted = FPlatformTime::Seconds();
+	}
+
+	// PN-04: region P is PrefixBlockCount blocks and region H RestoreHeadroomBlocks blocks, sized by the backend's
+	// own cap Cp against the artifact's cap Ce (paging plan 3.2, written out here): a prefix block is
+	// min(ceil(Cp/B) + 1, ceil(Ce/B)) pages and a headroom block min(that + floor(Cp/B), ceil(Ce/B)). On the CPU
+	// Cp is Ce, so both are ceil(Ce/B); on the GPU Cp is GpuContextCap.
+	bool CheckGpuCapAndHeadroom(FAutomationTestBase& T, const FState& S, int64 ArtifactCap)
+	{
+		const FSuperSLMKvPageStats Cpu = S.Cpu->GetKvPageStats();
+		const FSuperSLMKvPageStats Gpu = S.Gpu->GetKvPageStats();
+		if (!T.TestTrue(TEXT("both backends report a page size"), Cpu.PagePositions > 0 && Gpu.PagePositions > 0)) { return false; }
+		const int64 CpuBlock = (ArtifactCap + Cpu.PagePositions - 1) / Cpu.PagePositions;
+		const int64 GpuCeBlock = (ArtifactCap + Gpu.PagePositions - 1) / Gpu.PagePositions;
+		const int64 GpuBlock = FMath::Min((int64(SmallGpuCap) + Gpu.PagePositions - 1) / Gpu.PagePositions + 1, GpuCeBlock);
+		const int64 GpuHeadroomBlock = FMath::Min(GpuBlock + int64(SmallGpuCap) / Gpu.PagePositions, GpuCeBlock);
+		bool bOk = T.TestTrue(TEXT("construction: the GPU cap is below the artifact's"), int64(SmallGpuCap) < ArtifactCap);
+		bOk &= T.TestEqual(TEXT("GPU region P is 2 blocks of GpuContextCap's pages"), Gpu.Prefixes.CapacityPages, 2 * GpuBlock);
+		bOk &= T.TestEqual(TEXT("GPU region H is RestoreHeadroomBlocks blocks of GpuContextCap's pages"), Gpu.RestoreHeadroom.CapacityPages, int64(HeadroomBlocks) * GpuHeadroomBlock);
+		bOk &= T.TestTrue(TEXT("the smaller GPU cap shrinks both GPU blocks below the artifact's"), GpuBlock < GpuCeBlock && GpuHeadroomBlock < GpuCeBlock);
+		bOk &= T.TestEqual(TEXT("CPU region P keeps the artifact's cap"), Cpu.Prefixes.CapacityPages, 2 * CpuBlock);
+		bOk &= T.TestEqual(TEXT("CPU region H is RestoreHeadroomBlocks blocks"), Cpu.RestoreHeadroom.CapacityPages, int64(HeadroomBlocks) * CpuBlock);
+		return bOk;
+	}
+
 	bool SetUp(FAutomationTestBase& T, FState& S)
 	{
 		FString Path, Reason;
@@ -120,6 +158,11 @@ namespace SuperSLMPagingLoadNodeTests
 		S.Gpu = SuperSLML2S3Fixtures::GetGpuSubsystem(S.World->GetTestWorld());
 		if (!T.TestTrue(TEXT("both game-instance subsystems exist"), S.Cpu.IsValid() && S.Gpu.IsValid())) { return false; }
 		S.Listener.Reset(NewObject<USuperSLMLoadModelTestListener>());
+		if (S.Case == ECase::GpuCapAndHeadroom)
+		{
+			StartLoadWithGpuCap(S, S.Model.Get(), 2, SmallGpuCap, HeadroomBlocks);
+			return true;
+		}
 		StartLoad(S, S.Model.Get(), S.Case == ECase::DefaultLegacy,
 			S.Case == ECase::DefaultLegacy ? 0 : S.Case == ECase::BudgetAndPrefixes ? 2 : 1);
 		return true;
@@ -271,6 +314,13 @@ namespace SuperSLMPagingLoadNodeTests
 			const bool bBudget = S.Case != ECase::DefaultLegacy;
 			if (!T.TestEqual(TEXT("CPU publishes requested mode"), S.Cpu->GetKvPageStats().bPagedMode, bBudget)
 				|| !T.TestEqual(TEXT("GPU publishes requested mode"), S.Gpu->GetKvPageStats().bPagedMode, bBudget)) { return Finish(); }
+			if (S.Case == ECase::GpuCapAndHeadroom)
+			{
+				FSuperSLMModelShapeFacts Shape;
+				if (!T.TestTrue(TEXT("the model's shape is readable"), SuperSLMModelInspector::ReadShape(*S.Model, Shape))) { return Finish(); }
+				CheckGpuCapAndHeadroom(T, S, Shape.ContextCap);
+				return Finish();
+			}
 			if (S.Case == ECase::DefaultLegacy || S.Case == ECase::BudgetAndPrefixes)
 			{
 				if (!StartSaves(T, S)) { return Finish(); }
@@ -372,6 +422,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSuperSLMPagingLoadBudgetTest, "SuperSLM.Paging
 bool FSuperSLMPagingLoadBudgetTest::RunTest(const FString& Parameters)
 {
 	return SuperSLMPagingLoadNodeTests::Run(*this, SuperSLMPagingLoadNodeTests::ECase::BudgetAndPrefixes);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSuperSLMPagingLoadGpuCapTest, "SuperSLM.Paging.Blueprint.Load.GpuContextCapAndRestoreHeadroom",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FSuperSLMPagingLoadGpuCapTest::RunTest(const FString& Parameters)
+{
+	return SuperSLMPagingLoadNodeTests::Run(*this, SuperSLMPagingLoadNodeTests::ECase::GpuCapAndHeadroom);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSuperSLMPagingLoadPrefixInitialTest, "SuperSLM.Paging.Blueprint.Load.GpuPrefixRefusedBeforeCpuTeardown",

@@ -2,6 +2,67 @@
 
 All notable changes to SuperSLM (Layer 1) are recorded here.
 
+## [Unreleased]
+
+Delta prefix saves (plan superslm-prefix-delta-1p18). Not released; version, measured numbers and the release note
+come at release.
+
+- **`sslm_prefix_save_delta`.** A frozen nested prefix saves as `SPD1`: its header, residual and only its own rows
+  `[origin, length)`, plus the SHA-256 of its rows `[0, origin)`. At 0.5B geometry a child of 200 tokens on a
+  1,000-token parent is 1.23 MB instead of 7.37 MB.
+- **`sslm_prefix_restore` reads `SPD1`** onto a required live parent (frozen, same model, length = the delta's origin,
+  rows matching the digest), sharing the parent's full pages in its pool. New status `SSLM_RESTORE_PARENT_MISMATCH`
+  (ordinal 33). `SPX1` restores are unchanged.
+- **`sslm_prefix_assemble`** builds a child's full `SPX1` from its parent's `SPX1` and its `SPD1` with no model.
+- `SSLM_HAS_PREFIX_DELTA_ABI` marks the three. Two C verbs are appended.
+- **GPU twin.** `sslm_gpu_prefix_save_delta` writes the same `SPD1` (backend 1, the adapter's ids) from the pool's
+  host mirror, and the GPU prefix restore reads it onto a required parent: the parent's full pages are shared in
+  its pool, its partial page is copied from its mirror, and only the drawn pages are uploaded. A parent in another
+  pool of the model is a row source. The GPU status enum gains `SSLM_RESTORE_PARENT_MISMATCH` at its own ordinal,
+  34. `sslm_prefix_assemble` pairs GPU blobs unchanged. `SSLM_HAS_GPU_PREFIX_DELTA_ABI` marks the GPU pair. Tested on
+  the RX 7900 XT only so far.
+
+- **An adapter loads on a base that gained tokenizer or schema sections (base origin record).** An adapter names
+  the integrity hash of the file it was converted against, and the attach tools write a new file with a new hash, so
+  every adapter converted before the attach was refused. A base may now carry a `BaseOrigin` section (type 44,
+  `ORG1`): up to 16 integrity hashes of the files it was derived from, oldest first. `sslm_adapter_map` and
+  `sslm_gpu_adapter_map` accept an adapter whose base hash is the base's own or a listed one.
+  `sslm_attach_tokenizer.py` and `sslm_attach_schema.py` write the record (the base's list, then the base's hash);
+  `--no-origin` leaves it out, for a file that must load on an engine before 1.20.0, which refuses the new section
+  type. A malformed record fails the model map and `sslm_verify`. Saves and prefix blobs still restore only on the
+  file that made them. No verb, status or adapter format change. Files attached by an earlier tool have no record:
+  attach again. A record lists only the file the tool was run on, after that file's own list: a file attached again
+  from the original base does not list the earlier attached file, and no file lists both lineages. An adapter
+  converted against the earlier attached file loads on that file and on files derived from it by a 1.20.0 tool. The
+  two fixture builders that add a section to a base (`tools/t2199_b0_prepare_artifact.py`,
+  `tools/t2132_build_g5_fixture.py`) write the record too, and refuse a base whose stored integrity hash does not
+  match its bytes when they do.
+
+Tools:
+
+- **`tools/sslm_attach_tokenizer.py`** makes one combined `.sslm` from a model artifact and the tokenizer artifact of
+  the same checkpoint (the model's sections, then `TOKENIZER`, `UNICODE_TABLES` and `CHAT_TEMPLATE`), for models
+  converted without a tokenizer. It cannot check that the two belong together.
+- `convert_tokenizer.py` and `sslm_convert_validate.py` import numpy only where they use it, so reading a
+  checkpoint's tokenizer into tables (the schema tools' path) needs no numpy.
+
+## [1.19.1] - 2026-11-07
+
+The fast AVX-512 kernels on by default in MSVC and clang-cl builds. `docs/releases/1.19.1.md` is the release note. No
+ABI, struct layout, status, verb, shader or save format change; `SPX1` prefix blobs record the engine version, so
+rebuild prefix caches made by 1.19.0.
+
+### Changed
+
+- **MSVC and clang-cl builds now use the fast AVX-512 kernels by default.** `SUPERSLM_TILED_AVX512_MSVC` (the tiled
+  prefill GEMM, since 1.10.0) and `SUPERSLM_SITES_AVX512_MSVC` (attention and per-row sites, since 1.10.0) now default
+  to 1. They were held at 0 until an MSVC AVX-512 build had executed the kernels. That run exists: v1.19.0 under MSVC
+  19.44 on an i7-1165G7, full suite forced AVX-512 and auto dispatch, 0 failures, `GLOBAL` digest `1aee5b59...` equal
+  to the GCC build's. Outputs are unchanged: the same tokens, save blobs and digest. On that laptop, a downstream
+  embedding query went from about 960 ms to about 430 ms per query, and opening the model from about 20 s to about
+  10 s. AVX2 machines and GCC/Clang builds are unaffected. Define either switch as 0 to restore the old code.
+  clang-cl has not yet executed these kernels on AVX-512 hardware.
+
 ## [1.19.0] - 2026-11-03
 
 JSON arrays in schema-constrained generation, and a clean stop at the schema's end. `docs/releases/1.19.0.md` is the

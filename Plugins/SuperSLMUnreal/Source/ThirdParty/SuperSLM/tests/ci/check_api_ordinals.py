@@ -5,7 +5,8 @@ following the word "ordinal" ("ordinals 24 to 29" is a range, not a statement, a
 pairs with the one backticked status name of the SSLM_STATUS_ENUM_LIST X-macro on its own line; a line
 with no such name pairs with the first one on the next line of the same paragraph; with none on either
 line the statement is unpaired and the check refuses. Each stated integer must equal the name's
-position in the X-macro. SSLM_RESTORE_PRODUCER_MISMATCH must be stated, at 30. A name with
+position in the X-macro. SSLM_RESTORE_PRODUCER_MISMATCH must be stated, at 30, and (1.20.0)
+SSLM_RESTORE_PARENT_MISMATCH at 33. A name with
 fewer statements than its recorded floor refuses, so a statement reworded past the locator drops out
 loudly instead of letting the check pass on fewer statements.
 
@@ -21,10 +22,12 @@ import sys
 # Rev 1.18.4 (G11): the new status's floor is 2, its paired sentence and its own-line statement.
 FLOORS = {"SSLM_KV_BUDGET_EXCEEDED": 2, "SSLM_RESTORE_PRODUCER_MISMATCH": 2,
           # Schema skip-ahead on the GPU (1.17.0): each new status once, in docs/api.md's status list.
-          "SSLM_GPU_FORCED_TABLE_ABSENT": 1, "SSLM_GPU_CONTEXT_CAP_EXCEEDED": 1}
+          "SSLM_GPU_FORCED_TABLE_ABSENT": 1, "SSLM_GPU_CONTEXT_CAP_EXCEEDED": 1,
+          "SSLM_RESTORE_PARENT_MISMATCH": 2}
 # The new status and the ordinal the release states it at.
+# 1.20.0 (delta prefix saves) appends SSLM_RESTORE_PARENT_MISMATCH at 33.
 REQUIRED = {"SSLM_RESTORE_PRODUCER_MISMATCH": 30, "SSLM_GPU_FORCED_TABLE_ABSENT": 31,
-            "SSLM_GPU_CONTEXT_CAP_EXCEEDED": 32}
+            "SSLM_GPU_CONTEXT_CAP_EXCEEDED": 32, "SSLM_RESTORE_PARENT_MISMATCH": 33}
 
 _ORDINAL = re.compile(r"\bordinal\s+(\d+)\b", re.I)
 _BACKTICKED = re.compile(r"`(SSLM_[A-Z0-9_]+)`")

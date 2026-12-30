@@ -15,6 +15,11 @@ rem              (default <old-tree>\build\Release\superslm.lib)
 rem   --capture910-tree  the v1.13.1 checkout (d697927) for precache cell 9.10's capture leg (pcg_cell_9_10_capture.exe,
 rem              built against that tree); --capture910-cpu-lib its CPU library (default <tree>\build\Release\superslm.lib)
 rem   TARGET e5  the precached-prefixes E5 GPU cell (pcg_cell_9_10); capture910: 9.10's capture leg only
+rem   TARGET gd  the delta prefix GPU cells (pcg_cell_delta, pcg_cell_delta_faults; 1.20.0)
+rem   TARGET ao  the base origin record GPU cell (pcg_cell_base_origin; 1.20.0)
+rem Toolset: VsDevCmd is opened with no toolset version. From a plain shell that is the install's default; from an
+rem already-open developer shell (vcvarsall x64 -vcvars_ver=14.34, as docs\release\1p20-box opens) that shell's
+rem toolset stands. The "PKVG TOOLSET" line and the compiler's banner line after it say which one built.
 rem   --state-tracking  build engine and cells with /DSUPERSLM_GPU_STATE_TRACKING (src\gpu\gpu_resource_state_tracker.h,
 rem              as build_paged_kv_gpu_mingw.sh --state-tracking): "# GPU STATE VIOLATION" lines and an exit summary.
 rem              Default --out becomes <repo>\build\pkvg-track, so tracking and plain objects never mix.
@@ -70,6 +75,8 @@ if defined TRACK if not defined OUTGIVEN set OUT=%ENG%\build\pkvg-track
 if "%SHADERS%"=="" set SHADERS=%ENG%\out\shaders
 if not exist "%SHADERS%\*.cso" set SHADERS=%ENG%\build\Release\shaders
 call "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\Tools\VsDevCmd.bat" -arch=x64 -no_logo
+echo PKVG TOOLSET: MSVC %VCToolsVersion%
+cl 2>&1 | findstr /C:"Compiler Version"
 if exist "%OUT%\cells" rmdir /S /Q "%OUT%\cells"
 for %%D in (cpu gpu_plain gpu_alloc gpu_t2169 gpu_bench cells bin) do if not exist "%OUT%\%%D" mkdir "%OUT%\%%D"
 set T2791=%ENG%\tests\t2791-gpu-prefill-read-red-suite
@@ -163,6 +170,11 @@ call :exe pcg_cell_schema plain F2 "..\precache-gpu\pcg_cell_schema" ""
 call :exe pcg_cell_budget_snapshot plain F2 "..\precache-gpu\pcg_cell_budget_snapshot" ""
 call :exe pcg_cell_restore_derived plain F2 "..\precache-gpu\pcg_cell_restore_derived" ""
 call :exe pcg_cell_9_10 plain E5 "..\precache-gpu\pcg_cell_9_10" ""
+rem Delta prefix saves on the GPU (1.20.0; plan superslm-prefix-delta-1p18 rev 3, S5): TARGET gd.
+call :exe pcg_cell_delta plain GD "..\precache-gpu\pcg_cell_delta" ""
+call :exe pcg_cell_delta_faults alloc GD "..\precache-gpu\pcg_cell_delta_faults" ""
+rem The base origin record on the GPU (1.20.0; plan superslm-1p20-adapter-base-origin): TARGET ao.
+call :exe pcg_cell_base_origin plain AO "..\precache-gpu\pcg_cell_base_origin" ""
 :only_old
 if defined OLDTREE call :oldreader
 if defined CAP910TREE call :capture910

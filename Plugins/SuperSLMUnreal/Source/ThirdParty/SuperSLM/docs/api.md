@@ -66,7 +66,9 @@ never through the return value itself.
   [The token finish](#the-token-finish) below). Any other bit is refused
   with `SSLM_GPU_RESIDENCY_FLAGS_INVALID` and no handle.
 - **Adapter**: `sslm_gpu_adapter_map` maps a LoRA adapter artifact against
-  an already-mapped model, rejecting a base-model mismatch; `sslm_gpu_
+  an already-mapped model, rejecting a base-model mismatch
+  (`SSLM_ADAPTER_BASE_HASH_MISMATCH`; the rule is
+  [The base an adapter loads on](#the-base-an-adapter-loads-on)); `sslm_gpu_
   adapter_unmap` releases it, with the same in-flight-work refusal as model
   unmap, plus a refusal (`SSLM_ADAPTER_HAS_BOUND_SEQUENCES`) while any
   sequence still holds a bind to it (`sslm_gpu_seq_bind_adapter`, below).
@@ -411,6 +413,23 @@ writes the size it needs to `*out_blob_size` and returns the status the
   leading pages when it is a frozen prefix of this pool holding exactly the
   blob's origin with equal rows; otherwise `s = 0`. A blob restores only on
   the engine version and adapter that wrote it. Released in 1.16.0.
+- The delta writer for a nested GPU prefix, `sslm_gpu_prefix_save_delta`
+  (`ctx, prefix, blob, &size`; `SSLM_HAS_GPU_PREFIX_DELTA_ABI` marks it and the
+  GPU restore's reading of `SPD1`), writes an `SPD1` blob: the
+  same header with backend 1, the SHA-256 of the prefix's rows `[0, origin)`,
+  the geometry, the residual and only its own rows `[origin, L)`, all from the
+  host mirror. Sizing and refusals are the full save's; a root prefix (origin
+  0) is `SSLM_GPU_PREFIX_REJECTED`. It submits nothing.
+- The GPU prefix restore reads an `SPD1` blob too. After the same checks of
+  the blob (with the delta's sizes and domains), the parent is required:
+  frozen, of this context and model, holding exactly the delta's origin, its
+  rows hashing to the delta's digest; anything else is
+  `SSLM_RESTORE_PARENT_MISMATCH` with nothing drawn. In the parent's pool its
+  `floor(origin/B)` full pages are shared, its partial page is copied from its
+  mirror and only the drawn pages are uploaded; a parent in another pool of
+  the model is a row source (`s = 0`). The restored prefix saves to the bytes
+  the original did. `sslm_prefix_assemble` pairs a GPU parent `SPX1` with a
+  GPU `SPD1` without a model.
 
 **In flight.** `sslm_gpu_kv_pool_create`, `sslm_gpu_prefix_prefill`,
 `sslm_gpu_prefix_begin_from`, `sslm_gpu_seq_adopt_prefix`,
@@ -713,6 +732,11 @@ can return it, and it is not appended to the CPU's `SSLM_STATUS_ENUM_LIST`,
 as the paged K/V statuses above are not. An `sslm_gpu_seq_embed_rows` at the
 context cap that admits no row returns 1.17's `SSLM_GPU_CONTEXT_CAP_EXCEEDED`.
 
+One covers delta prefix saves on the GPU (`SslmGpuStatus` value 34, appended
+last): `SSLM_RESTORE_PARENT_MISMATCH`, an `SPD1` delta restored without the
+parent it was saved on. Nothing is drawn. The CPU list has a status of the
+same name at its own ordinal, 33.
+
 `SslmGpuSeqPrefillPromptForG5Bridge` and `SslmGpuSeqPrefillSchemaContentForG5Bridge`
 diverge on one refusal: when a device-side domain guard refuses one of the admitted
 tokens and the device is not reported removed, the prompt entry point returns
@@ -801,8 +825,41 @@ silently accepted.
   `sslm_seq_set_adapter` (attaches or detaches a LoRA adapter on a live
   sequence).
 - **Adapter**: `sslm_adapter_map` / `sslm_adapter_release`, rejecting a
-  base-model mismatch; `sslm_adapter_residency` reports its resident byte
-  size.
+  base-model mismatch (`SSLM_ADAPTER_MODEL_MISMATCH`); `sslm_adapter_residency`
+  reports its resident byte size.
+
+#### The base an adapter loads on
+
+An adapter artifact names one base file: the integrity hash of the `.sslm` it was
+converted against. From 1.20.0, `sslm_adapter_map` and `sslm_gpu_adapter_map` accept
+the adapter on a mapped base when that hash is
+
+- the base's own integrity hash, or
+- one of the hashes in the base's `BaseOrigin` section, the record of the files the
+  base was derived from by adding sections (`docs/sslm_format.md`, "Base origin
+  record").
+
+`tools/sslm_attach_tokenizer.py` and `tools/sslm_attach_schema.py` write that record,
+so an adapter converted against a model loads on the same model with its tokenizer and
+its schemas attached, by a 1.20.0 tool. A file attached by an earlier tool, or with
+`--no-origin`, has no record and refuses the adapter as before: attach again with a
+1.20.0 tool, or convert the adapter against the attached file. An engine before 1.20.0
+does not load a file that carries the record.
+
+One limit: a record lists only the file the tool was run on, after that file's own list.
+No tool adds any other hash to a record. So a file attached again from the original base
+lists that base and does not list a file attached from it earlier (before 1.20.0, or with
+`--no-origin`), and no file lists both lineages. An adapter converted against the earlier
+attached file loads on that file and on files derived from it by a 1.20.0 tool (for
+example, that file with its schemas attached now). It does not load on the file attached
+again from the original base: convert it again for that one, or keep working from the
+earlier file.
+
+The record changes nothing else. A sequence save or a prefix blob made on one file
+restores only on that file (`SSLM_RESTORE_MODEL_MISMATCH` otherwise), whatever either
+file's record lists. A malformed record fails the model map (`SSLM_ARTIFACT_REJECTED`;
+on the GPU, `SSLM_DEVICE_LOST` with no handle, as for any malformed section there). No
+verb and no status is added.
 
 ### Decoding
 
@@ -1287,6 +1344,42 @@ one version line may accept one another's blobs, outside that fidelity promise.
 Model mapping refuses two schema names with the same nonzero FNV-1a 64-bit
 hash, or a name hashing to zero, so a saved schema hash resolves uniquely.
 
+### Delta prefix saves (1.20.0 CPU ABI)
+
+`SSLM_HAS_PREFIX_DELTA_ABI` marks `sslm_prefix_save_delta`, `sslm_prefix_assemble`, and
+`sslm_prefix_restore`'s reading of `SPD1`. A nested prefix's full `SPX1` repeats every row of its
+parent chain; its `SPD1` delta stores only its own rows. The delta save and the assemble use the
+two-call buffer convention above.
+
+`sslm_prefix_save_delta` writes a frozen nested prefix (origin 1 or more) as `SPD1`: the same header
+fields as its `SPX1`, the SHA-256 of its rows `[0, origin)` (the *parent rows digest*, which equals the
+SHA-256 of the parent `SPX1`'s rows section), its geometry, its residual and its rows `[origin, length)`.
+Its size is `232 + hidden_size + (length - origin) * bytes_per_token`. A root prefix, an unfrozen one,
+or a null handle is refused with `SSLM_INVALID_ARGUMENT`. No parent handle is needed: a nested prefix
+restored privately saves the same delta as the one built with `sslm_prefix_begin_from`.
+
+`sslm_prefix_restore` given an `SPD1` requires its parent as `parent_or_null`. The delta's fields are
+checked first, in `SPX1`'s order through the schema check and then its own domain checks (length within the
+context cap, origin, geometry, size, token, mantissa), with the same statuses. Then the parent must be frozen, of the same
+model, hold exactly `origin` positions, and its rows `[0, origin)` must hash to the parent rows digest;
+otherwise the restore returns `SSLM_RESTORE_PARENT_MISMATCH` (ordinal 33) with nothing drawn. In the
+restore pool the parent's leading `floor(origin / B)` pages are shared; a parent in another pool of
+the same model is copied from and shares nothing. The rest of the parent's rows are copied from it
+and the delta's rows from the blob. The result saves the same `SPX1` bytes as the prefix the delta
+was saved from, and its adopters emit the same tokens. A frozen parent's rows digest is computed once,
+on first use, and kept. Releasing the parent while restore reads it is caller undefined behavior; it
+may be released afterwards. `sslm_seq_restore` refuses an `SPD1` as any foreign blob.
+
+`sslm_prefix_assemble` needs no model: from a parent's `SPX1` and a child's `SPD1` it writes the
+child's full `SPX1`, byte-equal to the child's `sslm_prefix_save` when both came from this library. A
+null or malformed input, or an `SPD1` given as the parent, is `SSLM_INVALID_ARGUMENT` (assemble a
+chain from its root, one level at a time). Two well-formed blobs that do not pair (the parent's
+length is not the delta's origin; backend, producer, adapter, model or precision differ; or the
+parent's rows do not hash to the parent rows digest) return `SSLM_RESTORE_PARENT_MISMATCH`. The output must
+overlap neither input. With no model, assemble cannot check the delta's geometry fields (bytes 216 to 227)
+against one, and the assembled `SPX1` carries no geometry, so restoring it cannot tell either. A check that must
+reject an edited delta compares those bytes with the model's, or restores the `SPD1` itself onto its parent.
+
 ### Schema-constrained generation
 
 A schema is compiled offline (see [sslm_format.md](sslm_format.md)'s
@@ -1331,7 +1424,7 @@ to a completed artifact as its `SchemaMasks` section:
 ```
 python tools/sslm_attach_schema.py --base <model>.sslm --ckpt <tokenizer checkpoint dir> \
   --schema <name>:<schema>.json [--schema <name>:<schema>.json ...] --out <output>.sslm \
-  [--limits-json <limits>.json] [--verifier build/sslm_verify]
+  [--limits-json <limits>.json] [--verifier build/sslm_verify] [--no-origin]
 ```
 
 - `--base` is an artifact that carries its own tokenizer sections. `--ckpt` is the
@@ -1342,6 +1435,11 @@ python tools/sslm_attach_schema.py --base <model>.sslm --ckpt <tokenizer checkpo
 - Every section and header flag of the base is carried over unchanged. The command
   refuses a base that already has a `SchemaMasks` section, because no merge policy is
   defined.
+- The output records the base as its origin (a `BaseOrigin` section: the base's own
+  list, then the base's integrity hash), so adapters converted against the base load on
+  the output ([The base an adapter loads on](#the-base-an-adapter-loads-on)).
+  `--no-origin` writes no record, for a file that must load on an engine before 1.20.0.
+  `tools/sslm_attach_tokenizer.py` does the same.
 - The independent verifier (`sslm_verify`, built by
   `cmake --build build --target sslm_verify`) checks the base before any schema is
   compiled, and checks the new artifact before success is reported.
@@ -1589,7 +1687,8 @@ schema-content span on an unbound sequence; a prefix or restore whose
 schema doesn't match; a fixed span the schema's own DFA cannot reach; a
 schema the offline compiler could not prove satisfiable), the shared
 `SSLM_GPU_SHADER_BINARY_STALE` deployment-mismatch cause, the
-`SSLM_RESTORE_PRODUCER_MISMATCH` producer-version refusal (ordinal 30), plus one
+`SSLM_RESTORE_PRODUCER_MISMATCH` producer-version refusal (ordinal 30), the
+`SSLM_RESTORE_PARENT_MISMATCH` delta-parent refusal (ordinal 33), plus one
 process-level resource-exhaustion cause distinct from a caller-supplied
 buffer running out.
 

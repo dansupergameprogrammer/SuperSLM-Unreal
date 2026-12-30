@@ -2,7 +2,7 @@
 
 ## Scope
 
-This repository is the Unreal Engine 5.8 integration of SuperSLM. The runtime itself lives in the
+This repository is the Unreal Engine 5.9 integration of SuperSLM. The runtime itself lives in the
 [SuperSLM repository](https://github.com/dansupergameprogrammer/SuperSLM) and is vendored, at a
 pinned release tag, under `Plugins/SuperSLMUnreal/Source/ThirdParty/SuperSLM/`.
 
@@ -14,7 +14,7 @@ SuperSLM's API is proposed upstream on its own merits, never as a convenience fo
 
 ## Building
 
-1. Unreal Engine 5.8 on Windows x64 (the only verified platform at 1.0), and the Windows 10/11
+1. Unreal Engine 5.9 on Windows x64 (the only verified platform at 1.0), and the Windows 10/11
    SDK: the build compiles the GPU backend's compute shaders with its `dxc.exe`, found under
    `Windows Kits\10\bin`, or the file `SUPERSLM_DXC` names.
 2. Open `ExampleProject/ExampleProject.uproject`, which finds the plugin in `Plugins/` through

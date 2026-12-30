@@ -14,7 +14,11 @@ slicing produces the exact same output tokens as running the whole step at
 once. A game can therefore throttle inference to fit whatever GPU headroom a
 frame has left without changing what the model says.
 
-Current release: **[1.19.0](https://github.com/dansupergameprogrammer/SuperSLM/releases/tag/v1.19.0)**. Schemas can
+Current release: **[1.19.1](https://github.com/dansupergameprogrammer/SuperSLM/releases/tag/v1.19.1)**. Windows
+builds (MSVC and clang-cl) now use the fast AVX-512 kernels by default on CPUs that have AVX-512, as GCC and Clang
+builds already did. Outputs are unchanged. See the [1.19.1 release note](docs/releases/1.19.1.md).
+
+In 1.19.0, schemas can
 contain JSON arrays, and a reply that completes its document stops cleanly: the engine's `-2` with the accepting bit
 set means the document is finished, not a fault. The Qwen3 converter accepts a checkpoint that stores a byte-identical
 copy of a tied head. See the [1.19.0 release note](docs/releases/1.19.0.md).

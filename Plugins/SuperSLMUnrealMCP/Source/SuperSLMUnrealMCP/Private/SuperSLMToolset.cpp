@@ -20,14 +20,14 @@
 #include "SuperSLMSequenceLifecycleBudget.h"
 #include "SuperSLMSequenceTypes.h"
 #include "SuperSLMSubsystem.h"
-#include "ToolsetRegistry/ToolCallAsyncResultString.h"
+#include "AsyncFunctionResult/AsyncFunctionResultString.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectIterator.h"
 
 // Every result is compact JSON. Tools are called on the game thread, where the ToolsetRegistry
 // dispatches them. InspectSequence answers synchronously: it reads live game-thread state and does
 // no I/O, and a failure is an {"error": "..."} object. Every other
-// tool returns a pending UToolCallAsyncResultString and never waits on the game thread. A success
+// tool returns a pending UAsyncFunctionResultString and never waits on the game thread. A success
 // completes it with SetValue; a failure completes it with SetError, so an MCP client sees a tool
 // error. Loads go through LoadPackageAsync. The read tier's file reads, parsing and inspection run
 // on the background queue, and the action tier runs on the shared runtime host
@@ -62,7 +62,7 @@ namespace
 		return Object;
 	}
 
-	using FPendingResult = TStrongObjectPtr<UToolCallAsyncResultString>;
+	using FPendingResult = TStrongObjectPtr<UAsyncFunctionResultString>;
 
 	// The most inputs (prompts, or source rows) one action-tier call runs. A call is one run on
 	// the shared host, all-or-nothing, and every other action-tier call waits behind it; at the
@@ -74,7 +74,7 @@ namespace
 	// future handler does not keep it alive).
 	FPendingResult NewPendingResult()
 	{
-		return FPendingResult(NewObject<UToolCallAsyncResultString>());
+		return FPendingResult(NewObject<UAsyncFunctionResultString>());
 	}
 
 	// A background result: seeded with the cancellation a task skipped at shutdown reports.
@@ -557,7 +557,7 @@ namespace
 		return true;
 	}
 
-	UToolCallAsyncResultString* StartPromptRun(const FString& ModelPath, const FString& SchemaName,
+	UAsyncFunctionResultString* StartPromptRun(const FString& ModelPath, const FString& SchemaName,
 		const TArray<FString>& Prompts, const FString& DataTablePath, bool bBatch)
 	{
 		check(IsInGameThread());
@@ -653,7 +653,7 @@ FString USuperSLMToolset::InspectSequence(int64 SequenceId)
 	return ToJson(Object);
 }
 
-UToolCallAsyncResultString* USuperSLMToolset::DescribeModel(const FString& ModelPath)
+UAsyncFunctionResultString* USuperSLMToolset::DescribeModel(const FString& ModelPath)
 {
 	const FPendingResult Result = NewPendingResult();
 	SuperSLMMCPInference::ResolveModelSourceAsync(ModelPath,
@@ -679,7 +679,7 @@ UToolCallAsyncResultString* USuperSLMToolset::DescribeModel(const FString& Model
 	return Result.Get();
 }
 
-UToolCallAsyncResultString* USuperSLMToolset::RunPreCheck(const FString& CheckpointDir, int64 RequestedContextCap,
+UAsyncFunctionResultString* USuperSLMToolset::RunPreCheck(const FString& CheckpointDir, int64 RequestedContextCap,
 	double SequenceLifecycleBudgetMs)
 {
 	const FPendingResult Result = NewPendingResult();
@@ -690,7 +690,7 @@ UToolCallAsyncResultString* USuperSLMToolset::RunPreCheck(const FString& Checkpo
 	return Result.Get();
 }
 
-UToolCallAsyncResultString* USuperSLMToolset::ReportCalibration(const FString& ModelPath)
+UAsyncFunctionResultString* USuperSLMToolset::ReportCalibration(const FString& ModelPath)
 {
 	// The artifact hash keys the self-check's store. It comes from the inspector, which is cached
 	// per model, so a model already described costs no second read.
@@ -717,19 +717,19 @@ UToolCallAsyncResultString* USuperSLMToolset::ReportCalibration(const FString& M
 	return Result.Get();
 }
 
-UToolCallAsyncResultString* USuperSLMToolset::RunConstrainedInference(const FString& ModelPath, const FString& SchemaName,
+UAsyncFunctionResultString* USuperSLMToolset::RunConstrainedInference(const FString& ModelPath, const FString& SchemaName,
 	const FString& Prompt, const FString& DataTablePath)
 {
 	return StartPromptRun(ModelPath, SchemaName, {Prompt}, DataTablePath, /*bBatch*/ false);
 }
 
-UToolCallAsyncResultString* USuperSLMToolset::RunConstrainedInferenceBatch(const FString& ModelPath, const FString& SchemaName,
+UAsyncFunctionResultString* USuperSLMToolset::RunConstrainedInferenceBatch(const FString& ModelPath, const FString& SchemaName,
 	const TArray<FString>& Prompts, const FString& DataTablePath)
 {
 	return StartPromptRun(ModelPath, SchemaName, Prompts, DataTablePath, /*bBatch*/ true);
 }
 
-UToolCallAsyncResultString* USuperSLMToolset::RunConstrainedInferenceOverDataTable(const FString& ModelPath, const FString& SchemaName,
+UAsyncFunctionResultString* USuperSLMToolset::RunConstrainedInferenceOverDataTable(const FString& ModelPath, const FString& SchemaName,
 	const FString& Prompt, const FString& SourceDataTablePath, const FString& SourceColumn, const FString& DataTablePath)
 {
 	check(IsInGameThread());

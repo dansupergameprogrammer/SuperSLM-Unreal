@@ -320,7 +320,13 @@ enum class SslmGpuStatus : uint32_t {
      * sslm_gpu_seq_rows_abandon) and save again. Appended LAST. GPU-only: no CPU sequence has a row chunk, so
      * no CPU call can return it, and it is not in the CPU's SSLM_STATUS_ENUM_LIST (sslm_abi.h), as the paged-K/V
      * GPU statuses are not. Released in 1.18.0. */
-    SSLM_GPU_ROWS_CHUNK_OPEN
+    SSLM_GPU_ROWS_CHUNK_OPEN,
+    /* Delta prefix saves (1.20.0), ordinal 34. The GPU prefix restore of an 'SPD1' delta whose parent is not the
+     * one it was saved on: `parent_or_null` is null, not frozen, of another context or model, holds another
+     * length than the delta's origin, or its rows [0, origin) do not hash to the delta's parent rows digest.
+     * Nothing changes and nothing is drawn. Appended LAST. The CPU's status of the same name is at 33 in
+     * SSLM_STATUS_ENUM_LIST (sslm_abi.h); the two enums do not share ordinals. */
+    SSLM_RESTORE_PARENT_MISMATCH
 };
 
 /* Output handles: sslm_gpu_context_create, sslm_gpu_model_map, sslm_gpu_adapter_map,
@@ -387,8 +393,13 @@ SslmGpuStatus sslm_gpu_model_unmap(SslmGpuContext* ctx, SslmGpuModelHandle* mode
 
 /* --- Sec5.2: adapter map/unmap. Declared for B6.
  * `sslm_gpu_adapter_map`: on a base-hash mismatch against `model`, returns AdapterBaseHashMismatch,
- * `*out_adapter=nullptr`; on an allocation failure on a device that is not removed (1.8.0), returns
- * SSLM_GPU_ALLOCATION_FAILED, `*out_adapter=nullptr`, and the map may be retried; on any other
+ * `*out_adapter=nullptr` (1.20.0: the adapter's base hash matches when it is the mapped file's own
+ * integrity hash or one listed in that file's BaseOrigin section, the record of the files it was
+ * derived from; docs/sslm_format.md "Base origin record". sslm_gpu_model_map refuses a malformed
+ * record with DeviceLost, and the model handle owns a copy of the record taken at that map, which
+ * is the copy this call reads. An adapter artifact whose own BaseOrigin section is malformed
+ * returns DeviceLost, `*out_adapter=nullptr`, whatever base hash it names); on an allocation
+ * failure on a device that is not removed (1.8.0), returns SSLM_GPU_ALLOCATION_FAILED, `*out_adapter=nullptr`, and the map may be retried; on any other
  * upload failure or a foreign `model` (mapped against a DIFFERENT context than `ctx`), returns
  * DeviceLost, `*out_adapter=nullptr`.
  *
@@ -1221,7 +1232,8 @@ SslmGpuStatus sslm_gpu_test_only_wait_in_flight(SslmGpuContext* ctx, SslmGpuSequ
  * null: (1) a null `out_prefix`, context, model, pool or blob, or a model or pool of another context
  * or a pool of another model: SSLM_SEQUENCE_KV_BUFFER_MISMATCH; (2) SSLM_BUSY while any sequence in
  * the process is Submitted (SSLM_DEVICE_LOST while the submission device holds a stranded
- * submission); (3) a size below 184 or a magic other than 'SPX1', (4) a digest that does not match,
+ * submission); (3) a size below 184 or a magic other than 'SPX1' (or, since 1.20.0, 'SPD1': see the
+ * delta paragraph below), (4) a digest that does not match,
  * (5) a backend other than 1: SSLM_SEQUENCE_KV_BUFFER_MISMATCH; (6) another engine version, or
  * another adapter vendor or device than this context's: SSLM_RESTORE_PRODUCER_MISMATCH; (7) another
  * model: SSLM_RESTORE_MODEL_MISMATCH; (8) another kv_precision, (9) a schema the model does not
@@ -1232,11 +1244,11 @@ SslmGpuStatus sslm_gpu_test_only_wait_in_flight(SslmGpuContext* ctx, SslmGpuSequ
  * every drawn page and shared refcount returned.
  * The share runs after the draw, in its own pool-mutex section; if the page allocator refuses it
  * (an internal fault), the draw is returned and the status is SSLM_SEQUENCE_KV_BUFFER_MISMATCH.
- * `parent_or_null` is a sharing hint, never a requirement and never a checked argument: when it is
+ * For an 'SPX1' blob `parent_or_null` is a sharing hint, never a requirement and never a checked argument: when it is
  * frozen, of `model` and `pool`, its length is the blob's origin and its host-mirror rows
  * [0, s * B) equal the blob's, its s = floor(origin / B) full pages are shared and only the rest are
  * drawn and uploaded; otherwise the restore is private (s = 0), which needs ceil(L/B) free pages.
- * `*out_shared_pages` (optional) receives s. B is the restore pool's page size. A blob restores only
+ * `*out_shared_pages` (optional) receives s, and 0 on every refusal. B is the restore pool's page size. A blob restores only
  * on the backend, engine version, adapter vendor and device that wrote it. The digest is an
  * integrity check, not authentication. Releasing a prefix while it is saved or read as a hint is
  * caller UB. The restore submits the pool upload on the process's device, so it is serialized as the
@@ -1246,6 +1258,34 @@ SslmGpuStatus sslm_gpu_prefix_save(SslmGpuContext* ctx, const SslmGpuPrefixHandl
 SslmGpuStatus sslm_gpu_prefix_restore(SslmGpuContext* ctx, SslmGpuModelHandle* model, SslmGpuKvPoolHandle* pool,
                                       const void* blob, size_t blob_size, SslmGpuPrefixHandle* parent_or_null,
                                       SslmGpuPrefixHandle** out_prefix, uint32_t* out_shared_pages) noexcept;
+
+/* ============================================================================
+ * Delta prefix saves (1.20.0): the GPU twin of sslm_prefix_save_delta and of sslm_prefix_restore's 'SPD1'
+ * reading (superslm/sslm_abi_functions.inc), written with backend 1 and the producing adapter's ids.
+ * ============================================================================
+ *
+ * sslm_gpu_prefix_save_delta writes the 'SPD1' delta of the frozen nested `prefix`: sslm_gpu_prefix_save's
+ * header fields, the SHA-256 of its rows [0, origin) (the parent rows digest), the geometry, the residual and
+ * its own rows [origin, L), all from the pool's host mirror. No parent handle is needed. Sizing, the argument
+ * refusals and the rest rule are sslm_gpu_prefix_save's; a prefix whose origin is 0 (a root has no delta) is
+ * SSLM_GPU_PREFIX_REJECTED. It submits nothing and is not refused Busy.
+ *
+ * sslm_gpu_prefix_restore reads such a delta (a blob whose magic is 'SPD1'). Steps (1) to (10) are those above,
+ * with the delta's sizes and domains (a size below 232, an origin outside [1, L], runs, head_dim or hidden_size
+ * other than the model's, a non-zero reserved word: SSLM_SEQUENCE_KV_BUFFER_MISMATCH). Then `parent_or_null` is
+ * REQUIRED, checked before any draw: non-null, frozen, of `ctx` and `model`, holding exactly `origin` positions,
+ * its host-mirror rows [0, origin) hashing to the delta's parent rows digest; anything else is
+ * SSLM_RESTORE_PARENT_MISMATCH with nothing drawn. The digest of a frozen prefix's rows is computed once per
+ * handle. When the parent is in `pool`, its s = floor(origin / B) full pages are shared; rows [s * B, origin)
+ * are copied from the parent's mirror and rows [origin, L) come from the delta, and only those drawn pages are
+ * uploaded. A parent in another pool of `model` is a row source only (s = 0). Steps (11) and (12) and the share
+ * refusal are as above. The restored prefix saves (sslm_gpu_prefix_save) to the bytes the saved one did.
+ * sslm_prefix_assemble (the CPU header) pairs a GPU parent 'SPX1' with a GPU 'SPD1' without a model. */
+/* Marks the GPU delta twin: the save-delta verb below, the restore's 'SPD1' reading and the GPU status
+ * SSLM_RESTORE_PARENT_MISMATCH. A consumer tests it to compile against an engine without them. */
+#define SSLM_HAS_GPU_PREFIX_DELTA_ABI 1
+SslmGpuStatus sslm_gpu_prefix_save_delta(SslmGpuContext* ctx, const SslmGpuPrefixHandle* prefix, void* out_blob,
+                                         size_t* out_blob_size) noexcept;
 
 /* ============================================================================
  * Schema skip-ahead on the GPU (1.17.0): the forced-text query. Released in 1.17.0.

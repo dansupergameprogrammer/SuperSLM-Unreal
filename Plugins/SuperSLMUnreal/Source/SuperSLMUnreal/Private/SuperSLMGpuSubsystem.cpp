@@ -692,6 +692,10 @@ namespace
 		ERowsKind RowsKind = ERowsKind::None;
 		int32 RowsLayersDone = 0;
 		bool bRowsLastPrompt = false;
+		// bArmed as the open chunk found it. sslm_gpu_seq_embed_rows clears the engine's ready flag and an abandon or a
+		// failed slice restores it, so every path that drops an open chunk puts this back (PN-01: an armed sequence
+		// reads its prompt by rows).
+		bool bRowsEntryArmed = false;
 		TArray<int32, TInlineAllocator<8>> RowsDrafts;
 		// Ruling 42 S1/S2 (42a): the Exact step planned as a chunk runs as Off's one-row step instead -- no draft, or the
 		// Exact open failed. Nothing is embedded; the chunk's slices do no device work, and its closing slice runs Off's
@@ -1016,8 +1020,8 @@ namespace
 		// committed drafts as the model's own tokens, ruling 40). Both cleared with the generation.
 		bool bExactRows = false;
 		int64 ForcedTokenCount = 0;
-		// The generation reads no prompt by rows: multi-row is off, or the sequence was armed at its admission (a
-		// prompt chunk clears the engine's ready flag, which a one-row suffix keeps, §4.1).
+		// The generation reads no prompt by rows: multi-row is off. (Through 1.4.0 an armed sequence also read its
+		// prompt one row at a time, which made a prompt after an adopted prefix about eight times slower per token.)
 		bool bNoPromptRows = false;
 		// The chunk the planner has open on this sequence (MR6): its kind and rows (0: none), the layers planned so
 		// far and per slice, an Exact chunk's slice schedule position, and the prompt index of its first row. While
@@ -2989,6 +2993,7 @@ struct FSuperSLMGpuSubsystemState : public FRunnable
 		TS.RowsKind = ERowsKind::None;
 		TS.RowsLayersDone = 0;
 		TS.bRowsLastPrompt = false;
+		TS.bRowsEntryArmed = false;
 		TS.RowsDrafts.Reset();
 	}
 
@@ -3002,7 +3007,14 @@ struct FSuperSLMGpuSubsystemState : public FRunnable
 		{
 			NoteLayer1Status(sslm_gpu_seq_rows_abandon(Ctx, TS.Handle));
 		}
+		// The engine restored the ready flag the chunk's embed cleared (the rollback, or the abandon above), so the
+		// armed mirror goes back to what the chunk found.
+		const bool bRearm = TS.RowsOpen > 0 && TS.bRowsEntryArmed;
 		ClearRows(TS);
+		if (bRearm)
+		{
+			TS.bArmed = true;
+		}
 	}
 
 	// Opens the action's chunk: binds a requested adapter (rule 4: before the chunk; bind_adapter is refused while one
@@ -3337,6 +3349,7 @@ struct FSuperSLMGpuSubsystemState : public FRunnable
 		TS.RowsKind = A.RowsKind;
 		TS.RowsLayersDone = 0;
 		TS.bRowsLastPrompt = A.bLastPrompt;
+		TS.bRowsEntryArmed = TS.bArmed; // restored if the chunk is abandoned or rolled back (DropRowsAfterFailure, a save)
 		TS.RowsDrafts.Reset();
 		TS.RowsForcedChain = ForcedChain;
 		TS.RowsDraftCount = A.RowsKind == ERowsKind::Exact ? Tokens.Num() - 1 : -1;
@@ -6612,9 +6625,10 @@ struct FSuperSLMGpuSubsystemState : public FRunnable
 			}
 		}
 		S.ForcedTokenCount = 0;
-		// A prompt chunk clears the engine's ready flag, which a one-row suffix keeps: an armed sequence reads its
-		// prompt one row at a time (§4.1).
-		S.bNoPromptRows = !MultiRowOn() || S.bArmedMirror;
+		// An armed sequence (an adopted prefix, a restored ready payload) reads its prompt by rows like any other
+		// (PN-01). Its first chunk clears the engine's ready flag, so the finish after the last prompt token is the
+		// primed finish, as on a fresh sequence; a one-token prompt keeps the flag and takes the armed finish.
+		S.bNoPromptRows = !MultiRowOn();
 		// K7 review S1: the limit the check above read is the one the generation's steps check.
 		S.PlanBeginLimit = IsPooled() ? Ledger.SlotLimit(SlotIndex) : 0;
 		S.PromptPlanned = 0;
@@ -6733,8 +6747,12 @@ struct FSuperSLMGpuSubsystemState : public FRunnable
 				{
 					TS.ContextUsed -= TS.RowsOpen;
 				}
+				// The abandon restored the entry's ready flag: set when the chunk was the first one after an adopt or a
+				// restore of a ready payload (PN-01), clear otherwise.
+				const bool bEntryArmed = TS.bRowsEntryArmed;
 				ClearRows(TS);
-				TS.bArmed = false; // the abandon restored the entry's ready flag, which the planner never opens a chunk over
+				TS.bArmed = bEntryArmed;
+				Async->bArmedAfter = bEntryArmed;
 			}
 			else if (bAbandonRows)
 			{
@@ -6794,6 +6812,12 @@ struct FSuperSLMGpuSubsystemState : public FRunnable
 			ResolveEntry(Entry, ESuperSLMRestoreResult::SaveRefused);
 			LastLifecycleRequestError = FString::Printf(TEXT("sslm_gpu_seq_save returned %s"), *GpuStatusText(Async.SaveStatus));
 			return;
+		}
+		if (Async.bAbandonedRows && Async.bArmedAfter)
+		{
+			// The save abandoned the first chunk after an adopt or a ready restore, and the abandon re-armed the
+			// sequence (PN-01): the mirror follows the thread, as it does after an adopt.
+			S.bArmedMirror = true;
 		}
 
 		// The carry (kept from P2 by ruling 40): one carried event per delivered id, each with its result's delay and
@@ -7664,11 +7688,11 @@ struct FSuperSLMGpuSubsystemState : public FRunnable
 		S.PromptPlanned = 0;
 		S.bPlanPrimed = Entry.bRestorePrimed;
 		// The wrapper carries no schema jump-forward setting, so a restored generation continues as Off (the same
-		// tokens Exact gives), and it reads its remaining prompt by rows unless multi-row is off or the restored
-		// holder is armed (MR6).
+		// tokens Exact gives), and it reads its remaining prompt by rows unless multi-row is off (MR6; an armed
+		// holder too, PN-01).
 		S.bExactRows = false;
 		S.ForcedTokenCount = 0;
-		S.bNoPromptRows = !MultiRowOn() || S.bArmedMirror;
+		S.bNoPromptRows = !MultiRowOn();
 		S.TokensIssued = Entry.RestoreInFlightIssued;
 		S.Schema.Index = Entry.RestoreSchemaIndex;
 		S.SchemaName = Entry.RestoreContents.SchemaName;
@@ -7848,13 +7872,16 @@ struct FSuperSLMGpuSubsystemState : public FRunnable
 
 	// Plugin 1.5.0: a -2 result (a DeadEnd result, or an Exact close's JumpEnd) is the schema's end at SSLM_OK; the walk
 	// is kept, so the accepting reading carried with the result (RecordToken()) says which end it is. Accepting: the
-	// document is complete, a clean stop (Complete / SchemaComplete). Not accepting: a dead end mid-document, a fault.
+	// document is complete, a clean stop (Complete / SchemaComplete), with no fault reason and nothing logged above
+	// Verbose (D-SLM8600; plugin note PN-06). Not accepting: a dead end mid-document, a fault.
 	void EndAtSchemaEnd(FGameSlot& S, const FActionResult& R)
 	{
 		if (R.bSchemaAccepting)
 		{
 			S.LastOutcome = ESuperSLMDecodeOutcome::SchemaComplete;
+			S.LastFault = ESuperSLMGpuFaultReason::None;
 			Complete(S);
+			UE_LOG(LogSuperSLM, Verbose, TEXT("GPU sequence %lld: the bound schema completed after %d generated tokens"), S.Id, S.Generated.Num());
 			return;
 		}
 		FaultSlot(S, ESuperSLMDecodeOutcome::SchemaDeadEnd, ESuperSLMGpuFaultReason::None, R.Message);
@@ -13447,6 +13474,8 @@ int32 FSuperSLMSelfCheckAccess::StepGeneration(USuperSLMGpuSubsystem& Gpu, const
 	if (Phase == ESuperSLMSequencePhase::Complete)
 	{
 		OutTokens = Gpu.GetGeneratedTokens(Seq);
+		// A schema-bound generation that reached its schema's end (the -2, walk accepting) ends Complete with SchemaComplete.
+		bOutDeadEnd = Gpu.GetLastDecodeOutcome(Seq) == ESuperSLMDecodeOutcome::SchemaComplete;
 		return 1;
 	}
 	if (Phase == ESuperSLMSequencePhase::Faulted)
@@ -13454,7 +13483,7 @@ int32 FSuperSLMSelfCheckAccess::StepGeneration(USuperSLMGpuSubsystem& Gpu, const
 		OutTokens = Gpu.GetGeneratedTokens(Seq);
 		if (Gpu.GetLastDecodeOutcome(Seq) == ESuperSLMDecodeOutcome::SchemaDeadEnd)
 		{
-			bOutDeadEnd = true;
+			bOutDeadEnd = true; // a dead end inside the object: the workload still ends here on every backend
 			return 1;
 		}
 		OutError = TEXT("the GPU self-check sequence faulted");

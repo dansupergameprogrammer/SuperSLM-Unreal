@@ -11,7 +11,15 @@ the base before anything is compiled, and on the new artifact before success is 
 
     python tools/sslm_attach_schema.py --base model.sslm --ckpt <checkpoint dir>
         --schema intents:intentdoc.schema.json [--schema NAME:PATH ...] --out model-with-schema.sslm
-        [--limits-json limits.json] [--verifier build/sslm_verify] [--force]
+        [--limits-json limits.json] [--verifier build/sslm_verify] [--force] [--no-origin]
+
+Base origin record (1.20.0). The output is a new file with a new integrity hash, and an adapter
+records the hash of the base it was converted against. So the output also carries a BASE_ORIGIN
+section (type 44, 'ORG1'), written last: the base's own list if it has one, then the base's
+integrity hash. An adapter converted against the base, or against any file in that list, then loads
+on the output (engine 1.20.0 and later). `--no-origin` writes no record and drops an inherited one:
+use it for a file that must load on an engine before 1.20.0, which refuses the section type. A
+sequence save or a prefix blob made on the base does not restore on the output either way.
 
 Resource limits are per schema: each `--schema` is compiled under its own limits (the release limits,
 or `--limits-json`), matching the runtime loader's per-schema bounds; the command adds no cap on the
@@ -23,6 +31,8 @@ Refusals (non-zero exit, the reason on stderr, and no new file at `--out`):
   verifier on its own (checked before any schema is compiled);
 - the base already carries an SCM1 (schema-mask) section: replacing it needs a deterministic merge
   policy, and none is defined;
+- the base's BASE_ORIGIN section is malformed or repeated (with or without `--no-origin`: the
+  verifier refuses such a base), or already lists 16 files (unless `--no-origin`);
 - the base has no TOKENIZER section (a model-only artifact): equal vocabulary size alone does not
   establish token-ID identity;
 - the checkpoint's serialized tokenizer tables differ from the base's TOKENIZER section;
@@ -102,7 +112,7 @@ def _read_base(path: Path) -> dict:
     for s in header["sections"]:
         sections.append(F.Section(type=s["type"], data=bytes(data[s["offset"]:s["offset"] + s["byte_size"]]),
                                   dtype=s["dtype"], elem_count=s["elem_count"], alignment=s["alignment"]))
-    return {"flags": header["flags"], "sections": sections}
+    return {"flags": header["flags"], "sections": sections, "integrity_hash": header["integrity_hash"]}
 
 
 def _config_vocab_size(sections) -> int:
@@ -228,9 +238,11 @@ def _fsync_dir(directory: Path) -> None:
 
 
 def attach(base: Path, ckpt: Path, schemas: list[tuple[bytes, Path]], out: Path,
-           limits_json: Path | None = None, verifier: str | None = None, force: bool = False) -> dict:
+           limits_json: Path | None = None, verifier: str | None = None, force: bool = False,
+           origin: bool = True) -> dict:
     """Builds, verifies and writes the attached artifact; raises `AttachRefused` on any refusal
-    (nothing new exists at `out` afterwards unless the call succeeded)."""
+    (nothing new exists at `out` afterwards unless the call succeeded). `origin` False
+    (--no-origin) writes no base origin record and drops the base's."""
     from convert_tokenizer import TokenizerTables
 
     _check_out(base, out, force)
@@ -243,6 +255,16 @@ def attach(base: Path, ckpt: Path, schemas: list[tuple[bytes, Path]], out: Path,
     if any(s.type == F.SectionType.SCHEMA_MASKS for s in sections):
         raise AttachRefused("base artifact already carries an SCM1 (schema_masks) section; replacing or "
                             "merging an existing SCM1 needs a deterministic merge policy, and none is defined")
+    # The base origin record (1.20.0): the base's own list, then the base's integrity hash. Checked
+    # before any schema is compiled; the base's own record is replaced, never carried beside it.
+    record = None
+    if origin:
+        try:
+            record = F.derived_base_origin([s.data for s in sections if s.type == F.SectionType.BASE_ORIGIN],
+                                           artifact["integrity_hash"])
+        except ValueError as error:
+            raise AttachRefused(f"the base origin record cannot be written: {error}") from error
+    carried = [s for s in sections if s.type != F.SectionType.BASE_ORIGIN]
     tokenizer_sections = [s.data for s in sections if s.type == F.SectionType.TOKENIZER]
     if not tokenizer_sections:
         raise AttachRefused("base artifact has no TOKENIZER section (a model-only artifact): equal vocabulary "
@@ -262,7 +284,8 @@ def attach(base: Path, ckpt: Path, schemas: list[tuple[bytes, Path]], out: Path,
     proc = _run_verifier(verifier_path, base, out.parent)
     if proc.returncode != 0:
         raise AttachRefused(f"base artifact {base} is rejected by the independent artifact verifier on its own, "
-                            f"before any schema is attached ({_rejection(proc)})")
+                            f"before any schema is attached ({_rejection(proc)})"
+                            f"{F.old_verifier_hint(proc.stdout + proc.stderr, refused_input=True)}")
 
     vocab_size = _config_vocab_size(sections)
     vocab = [tables.id_to_bytes[i] if i < len(tables.id_to_bytes) else b"" for i in range(vocab_size)]
@@ -280,8 +303,10 @@ def attach(base: Path, ckpt: Path, schemas: list[tuple[bytes, Path]], out: Path,
         compiled.append((name, mp))
     scm1 = SC.serialize_scm1(compiled, vocab_size)
 
-    data, fingerprint = F.build_artifact(sections + [F.Section(F.SectionType.SCHEMA_MASKS, scm1)],
-                                         flags=artifact["flags"])
+    written = carried + [F.Section(F.SectionType.SCHEMA_MASKS, scm1)]
+    if record is not None:
+        written.append(F.Section(F.SectionType.BASE_ORIGIN, record))
+    data, fingerprint = F.build_artifact(written, flags=artifact["flags"])
     fd, tmp_name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".partial", dir=str(out.parent))
     tmp = Path(tmp_name)
     try:
@@ -292,7 +317,7 @@ def attach(base: Path, ckpt: Path, schemas: list[tuple[bytes, Path]], out: Path,
         proc = _run_verifier(verifier_path, tmp, out.parent)
         if proc.returncode != 0:
             raise AttachRefused(f"verification failed: the independent artifact verifier rejected the attached "
-                                f"artifact ({_rejection(proc)})")
+                                f"artifact ({_rejection(proc)}){F.old_verifier_hint(proc.stdout + proc.stderr)}")
         umask = os.umask(0)
         os.umask(umask)
         os.chmod(tmp, 0o666 & ~umask)
@@ -316,9 +341,13 @@ def main(argv=None) -> int:
                     help="a JSON object replacing named compiler resource limits for this run (per schema)")
     ap.add_argument("--verifier", default=None, help="path to the sslm_verify binary (default: searched under build/)")
     ap.add_argument("--force", action="store_true", help="replace an existing --out (never the base)")
+    ap.add_argument("--no-origin", action="store_true",
+                    help="write no base origin record (and drop the base's): for a file that must load on an "
+                         "engine before 1.20.0; adapters converted against the base then do not load on the output")
     args = ap.parse_args(argv)
     try:
-        report = attach(args.base, args.ckpt, args.schema, args.out, args.limits_json, args.verifier, args.force)
+        report = attach(args.base, args.ckpt, args.schema, args.out, args.limits_json, args.verifier, args.force,
+                        origin=not args.no_origin)
     except AttachRefused as refusal:
         print(f"sslm_attach_schema: refused: {refusal}", file=sys.stderr)
         return 1

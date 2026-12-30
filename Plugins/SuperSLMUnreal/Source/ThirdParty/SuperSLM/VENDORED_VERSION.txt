@@ -1,13 +1,37 @@
 SuperSLM -- vendored source dependency
 
-Tag:    v1.19.0
-Commit: 92ab95b760fdb6f24a27474c2a0e0f5f6be85568
-Base release commit: 92ab95b760fdb6f24a27474c2a0e0f5f6be85568
-Release status: published release v1.19.0
+Tag:    v1.20.0
+Commit: ab4cc2c72c8c0e313946ff9450dcc710b621eddc
+Base release commit: eb17486c901b16c2f24f56055f76ce9262d25abe
+Release status: unreleased candidate -- SuperSLM claude/delta-1p20-s3 at ab4cc2c7, the 1.20.0 candidate
 Source repository: the upstream SuperSLM repository (not this repository)
 
-The Tag line names the release and the Commit line the commit the tag points to (annotated tag object
-e533bb81abec20e6290430b16fc6bce0b95e3c76).
+The Tag line names the release this candidate becomes, and the Commit line the commit vendored. No v1.20.0 tag
+exists, and the branch claude/delta-1p20-s3 was local and unpushed when it was vendored (2026-11-11): the 1.20.0
+release steps are not done, and the engine's own version header (include/superslm/sslm_version.h) still reads
+1.19.1. Until the tag is cut and this tree is re-vendored at it, the coherence check against an upstream tag cannot
+pass; everything else (the manifest, the wrapper set) is checked. The base release commit is v1.19.1's, the last
+tagged release this commit descends from (annotated tag object 9bf413c4c4700585da9072a08e45eefece5bd03f). The save
+wrapper and the prefix cache identity record both the tag and the commit, so a save or a cached prefix made on this
+candidate carries ab4cc2c7.
+
+The candidate is v1.19.0 plus v1.19.1 plus the 1.20.0 work so far (35 commits after v1.19.0):
+- 1.19.1: the AVX-512 tiled GEMM and sites kernels are on by default under MSVC and clang-cl
+  (SUPERSLM_TILED_AVX512_MSVC, SUPERSLM_SITES_AVX512_MSVC). This plugin has set both to 1 since plugin 1.5.2, so
+  nothing changes for it.
+- Delta prefix saves, on the CPU and the GPU: sslm_prefix_save_delta, sslm_prefix_assemble, sslm_prefix_restore's
+  reading of an 'SPD1' delta, sslm_gpu_prefix_save_delta and sslm_gpu_prefix_restore's reading of one, and the new
+  status SSLM_RESTORE_PARENT_MISMATCH (33 in sslm_status, 34 in SslmGpuStatus, both appended last). This plugin
+  calls none of the new verbs and writes no delta; its only change for them is the new status's arm in
+  SuperSLMGpuStatusMapping.h (the CPU mapping is generated from SSLM_STATUS_ENUM_LIST).
+- The base origin record (section type BaseOrigin = 44, 'ORG1'): a model file may list the integrity hashes of
+  the files it was derived from by adding sections (tools/sslm_attach_tokenizer.py, tools/sslm_attach_schema.py),
+  and an adapter converted against a listed file maps on the derived file. The check is inside sslm_adapter_map
+  and sslm_gpu_adapter_map, so no plugin call changes. A file with no record loads and matches exactly as before;
+  a malformed record is refused at the model map. A file that carries a record is refused by an engine older
+  than this candidate (the section type is unknown to it). The identity of a model for sequence saves, prefix
+  blobs and the prefix cache stays the file's own integrity hash, never a listed ancestor.
+No library source file is added or removed (eight files under src/ change), so the wrapper set is unchanged.
 
 1.19.0 lets a schema contain JSON arrays (the converter, tools/sslm_convert_schema.py, compiles a "type": "array"
 node with one items schema; tools/sslm_attach_schema.py appends compiled schemas to a finished .sslm; sslm_verify
@@ -40,11 +64,12 @@ The pin moves from v1.15.0 to v1.18.0 across three releases:
   so sslm_seq_jump_forward and sslm_gpu_seq_jump_forward with NULL options or mode 0 run Exact.
   CPU slice 2 adds the opt-in SSLM_PARALLEL_FOR_PREFILL bit (bit 0 of sslm_parallel_for.reserved); this
   plugin sets only SSLM_PARALLEL_FOR_MATVEC, so its behaviour and outputs are unchanged.
-Release notes: CHANGELOG.md's 1.16.0, 1.17.0, 1.18.0, 1.18.1 and 1.19.0 sections.
+Release notes: CHANGELOG.md's 1.16.0, 1.17.0, 1.18.0, 1.18.1, 1.19.0 and 1.19.1 sections; the 1.20.0 work is under
+CHANGELOG.md's Unreleased heading.
 
-The distribution has 2063 files, excluding .github/ and this vendoring metadata. Each is byte-identical
-to git show v1.19.0:<path>, except the five existing consumer-witness repairs
-listed below (upstream did not change those five files between v1.15.0 and v1.19.0). Two upstream files
+The distribution has 2078 files, excluding .github/ and this vendoring metadata. Each is byte-identical
+to git show ab4cc2c7:<path>, except the five existing consumer-witness repairs
+listed below (upstream did not change those five files between v1.15.0 and the 1.20.0 candidate). Two upstream files
 are stored with CRLF line endings (tests/multirow-gpu/p41_wine_baseline_*.txt); this repository's .gitattributes
 marks them -text so they stay byte-identical. No library source is added since v1.15.0, so the wrapper set is
 unchanged; the multi-row code is in src/gpu/gpu_1p0.cpp and the headers it includes.
@@ -62,7 +87,9 @@ Repaired: tools/consumer_reach/route_p_hook/run_route_p_hook_witness.sh
 Repaired: tools/consumer_reach/route_p_hook/run_merge_acceptance.sh
 Repaired: tools/consumer_reach/route_p_hook/shim/CoreMinimal.h
 
-History: the pin moved from the v1.18.1 tag to the v1.19.0 tag (92ab95b7) on 2026-11-03: JSON arrays in schemas,
+History: the pin moved from the v1.19.0 tag to the 1.20.0 candidate (ab4cc2c7) on 2026-11-11: v1.19.1, delta prefix
+saves and the base origin record, above; 60 files change and 15 are added (2063 to 2078), none removed. Before that
+it moved from the v1.18.1 tag to the v1.19.0 tag (92ab95b7) on 2026-11-03: JSON arrays in schemas,
 the -2 clean-stop contract, the Qwen3 converter fixes, the version bump to 1.19.0 and the release note; 24 files
 change and 345 are added (1718 to 2063), none removed. No library source is added, so the wrapper set is unchanged.
 Seventy-seven of the added files are upstream run logs (*.log under tests/array-s2/results/) that this repository's
@@ -79,10 +106,10 @@ MR6, errata E-6), skipping v1.16.0 and v1.17.0 pins. v1.15.0 was vendored from v
 v1.13.1 on 2026-10-19, and v1.13.0 from v1.11.0 on 2026-10-15. No library source or existing test is removed.
 Earlier source pins and the initial v1.2.0 import are retained in Git history.
 
-What changed in this plugin for the pin: see CHANGELOG.md (1.5.0).
+What changed in this plugin for the pin: see CHANGELOG.md (1.6.0).
 
-Saves: as at every pin, the Layer-1 tag in the save wrapper changes, so a save taken at the v1.18.1 pin
-(plugin 1.4.0) is refused Layer1Mismatch. An SPX1 prefix blob records its producer, so a cached prefix from another
+Saves: as at every pin, the Layer-1 tag in the save wrapper changes, so a save taken at the v1.19.0 pin
+(plugin 1.5.x) is refused Layer1Mismatch. An SPX1 prefix blob records its producer, so a cached prefix from another
 engine version is refused SSLM_RESTORE_PRODUCER_MISMATCH and rebuilt by prefill (a cache miss, not an error).
 
 **The first vendoring pass at v1.2.0 (2026-08-22) was corrected the same day**: `git archive`

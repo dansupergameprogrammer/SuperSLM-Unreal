@@ -79,7 +79,7 @@ which you enable in your project. In practice both mean a source-built engine.
 | **Windows x64**, GPU backend (D3D12) | Supported. Its determinism is not claimed in 1.0: GPU determinism is per device, and in 1.0 the self-check's GPU verdict is always withheld (recorded in the report, *Not Yet Run* on every public surface). A later release shows it. SuperSLM's GPU certification covers the NVIDIA RTX 2080 SUPER and the AMD Radeon RX 7900 XTX. Its multi-row passes, which 1.4 uses, are certified on the AMD Radeon RX 7900 XT. On an NVIDIA RTX 5060 they gave the same tokens as SuperSLM's reference, but its timing is not certified. |
 | **Linux x64**, **macOS (Apple Silicon)** | Share the same sources, **not verified**: neither has been built or tested as an Unreal plugin. The GPU backend is Windows-only. |
 
-- **Unreal Engine 5.8.**
+- **Unreal Engine 5.9** from 1.6.0. Earlier versions, and the results on this page, are for 5.8.
 - The GPU backend runs its own D3D12 device, separate from the engine's renderer, and loads its
   compute shaders from the plugin's own directory.
 - From 1.2.0 the GPU backend's tests also pass on an AMD Radeon RX 7900 XTX, without a renderer.

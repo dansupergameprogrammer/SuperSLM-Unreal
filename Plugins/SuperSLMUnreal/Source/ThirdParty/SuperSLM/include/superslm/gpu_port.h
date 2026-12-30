@@ -1193,8 +1193,14 @@ bool ZeroGpuPooledSeqReservePageRefcountForTest(SslmGpuSequenceHandle* seq) noex
 // (allocation): the restore fails as an allocation failure after the draw, the share and the map.
 // 0 disarms. GpuPrefixRestoreFaultFiredForTest: whether the armed slot fired since it was armed, and
 // the holder's shared-entry count when it fired.
+// 1.20.0: `position` 4 (upload): std::bad_alloc is thrown in place of the pool upload, so the restore
+// leaves through the upload's failure path (SSLM_GPU_ALLOCATION_FAILED). GpuPrefixRestoreUploadRegionsForTest:
+// the number of pool regions (pages) the calling thread's last prefix restore handed to the pool upload
+// since the slot was last armed (arming with position 0 resets it too); 0xFFFFFFFF when no restore on this
+// thread has reached the upload since then.
 void ArmGpuPrefixRestoreFaultForTest(int position, int share_refusal) noexcept;
 bool GpuPrefixRestoreFaultFiredForTest(uint32_t* out_shared_at_fire) noexcept;
+uint32_t GpuPrefixRestoreUploadRegionsForTest() noexcept;
 // The model handle's host lm_head copy, in bytes: 0 for a tied head or a device-resident head,
 // vocab_size x hidden_size for an untied head mapped without the flag.
 size_t SslmGpuHeadWeightCopySizeForTest(const SslmGpuModelHandle* model) noexcept;

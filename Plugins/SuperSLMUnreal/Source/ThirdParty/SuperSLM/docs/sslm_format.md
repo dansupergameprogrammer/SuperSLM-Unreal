@@ -106,6 +106,7 @@ Each section's bytes live at `[offset, offset + byte_size)`, aligned as declared
 |    41 | `UFoldScales`           | `Int32`      | S-LoRA | adapter intermediate fold triples — a `UFS1` tensor manifest; adapter artifacts only |
 |    42 | `DampedGreedyConstants` | `Raw`        | 1.2 | opt-in decoder scale — a 12-byte `DGC1` payload (§ "Damped-greedy constants"); **optional** |
 |    43 | `QkChannelTable`        | `Int64`      | 1.5 | bit-2-gated `QKC1` dense source/landing/ratio vectors; required iff bit 2 is set |
+|    44 | `BaseOrigin`            | `Raw`        | 1.20 | the files this one was derived from — an `ORG1` list of integrity hashes (§ "Base origin record"); **optional** |
 
 The tokenizer types (20–22) are emitted and interpreted at S1. `SchemaMasks` (30) is
 **optional at the current container version** — a v2
@@ -114,7 +115,9 @@ accepts that identically to before this type existed; one carrying it must satis
 `SCM1` sub-format's own structural and cross-check rejections (§ "SchemaMasks
 sub-format", below) before the runtime uses it. `CalibrationBand` (31) is optional at the
 current container version — a new section type, not a version bump or a CFG1 extension; its
-absence loads exactly as it did before this type existed. Types outside this table are
+absence loads exactly as it did before this type existed. `BaseOrigin` (44) is optional in
+the same way, and is not flag-gated: an engine before 1.20.0 rejects a file that carries it, as
+every engine rejects a section type it does not know. Types outside this table are
 rejected.
 
 ## Dtypes (`SslmDtype`)
@@ -491,6 +494,69 @@ count, and the derived softmax-width domain before making damped greedy
 available. The section is optional because greedy remains the artifact and
 runtime default; a caller selecting damped greedy on an artifact without both
 the section and its flag receives a defined rejection.
+
+### Base origin record (`ORG1`, section type 44)
+
+An adapter artifact records the integrity hash of the base file it was converted against, and
+the runtime refuses a base whose hash differs. The integrity hash covers the whole file, so a
+file made from a base by adding sections (`tools/sslm_attach_tokenizer.py`,
+`tools/sslm_attach_schema.py`) has a new hash, though every byte an adapter depends on is the
+base's. Such a file may carry one Raw `BaseOrigin` section listing the files it was derived
+from. All integers are little-endian:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | magic `'ORG1'` |
+| 4 | 4 | version, `1` |
+| 8 | 4 | count `N`, 1 to 16 |
+| 12 | 4 | reserved, `0` |
+| 16 | 32 × `N` | ancestor integrity hashes, oldest first |
+
+The section is exactly `16 + 32 × N` bytes. The model maps (`sslm_model_map`,
+`sslm_gpu_model_map`) and `sslm_verify` refuse a wrong magic, a version other than 1, a count
+of 0 or above 16, a non-zero reserved word, a size that is not exact, and a hash listed twice;
+the container's own rules give at most one such section, of dtype `Raw`. `SslmModel::Load` does
+not parse the record, so a tool that loads a model without mapping it reads the record only
+where it needs it: `sslm_generate` parses it when `--adapter` is given, and refuses a
+malformed one there.
+
+**What it does.** `sslm_adapter_map` and `sslm_gpu_adapter_map` accept an adapter when the
+base hash it names is the mapped base's own integrity hash or one of the hashes the base's
+record lists. The adapter's geometry checks run either way. An adapter artifact has no use for
+the section: one it carries is never consulted, and a malformed one makes the adapter a
+malformed artifact. That check comes first: such an adapter is refused as malformed
+(`SSLM_ARTIFACT_REJECTED`; `SSLM_DEVICE_LOST` on the GPU) whatever base hash it names, never
+as a base mismatch.
+
+**What it does not do.** The identity of a model for sequence saves, prefix blobs and the
+prefix cache is the file's own integrity hash, never a listed ancestor: a save made on a base
+does not restore on a file derived from it.
+
+**Who writes it.** Any tool that copies a base's sections into a new file follows one rule:
+if it preserves every weight-bearing section of the base byte for byte, it extends the record
+(the base's own list, if it has one, then the base's integrity hash, in one section written
+last); otherwise it writes no record and drops the base's. The two attach tools extend it, so
+a model that had its tokenizer attached and then its schemas lists two hashes. So do the two
+fixture builders that add a section to a base (`tools/t2199_b0_prepare_artifact.py`,
+`tools/t2132_build_g5_fixture.py`). All four copy every other section of the base byte for
+byte, which is what makes the record true, and all four take `--no-origin`, which writes no
+record and drops an inherited one, for a file that must load on an engine before 1.20.0.
+When a tool writes the record, it refuses a base whose list is already 16 long, a base whose
+record is malformed, and a base whose stored integrity hash does not match its bytes (the
+hash it would list names other contents). With `--no-origin` the tokenizer tool and the two
+fixture builders drop the base's record without reading it, so a 16-long or malformed one
+does not stop them; the schema tool still refuses a base whose record is malformed, because
+it runs the verifier on the base. With `--no-origin` the two fixture builders also do not
+check the base's integrity hash: they copy the bytes they are given and seal them under a
+new hash, with no record. The two attach tools refuse a damaged base either way. A
+tool that changes weights (a conversion, the adapter converter's merge fallback) writes none.
+The shared code is `sections_for_derived_file` and `derived_base_origin` in
+`tools/sslm_format.py`.
+
+**Trust.** The record is an assertion by the tool that wrote the file. The integrity hash
+protects it from corruption, not from a deliberate forgery: someone who edits a file and
+re-seals it can claim any ancestor. That adds no power, because the same person can already
+rewrite the 32-byte base hash inside an adapter and re-seal that.
 
 ## Versioning
 

@@ -38,7 +38,17 @@ import math
 import re
 import unicodedata
 
-import numpy as np
+class _LazyNumpy:
+    """numpy, imported at first use. This module is imported for PINNED_UNICODE_VERSION by the tokenizer and schema
+    tools (through unicode_tables), which need no numpy; only the range checks below do.
+    """
+
+    def __getattr__(self, name):
+        import numpy
+        return getattr(numpy, name)
+
+
+np = _LazyNumpy()
 
 # Bounds mirrored from include/superslm/model.h / src/model.cpp -- never
 # re-derived here, so a drift in either side is a single-source diff, not two

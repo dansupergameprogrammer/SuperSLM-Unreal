@@ -7574,8 +7574,15 @@ namespace
 					const FSequenceJobResult& Result = Out->PerSequence[I];
 					if (Result.bStatsValid && Result.Stats.bSchemaAccepting)
 					{
+						// D-SLM8600 (plugin note PN-06): no warning. As a fault does, the clean stop stops the gate: a
+						// queued continuation of this generation makes no Layer-1 call on the ended sequence.
+						if (Slot.Gate.IsValid())
+						{
+							Slot.Gate->Stop();
+						}
 						Slot.LastOutcome = ESuperSLMDecodeOutcome::SchemaComplete;
 						Slot.Phase = ESuperSLMSequencePhase::Complete;
+						UE_LOG(LogSuperSLM, Verbose, TEXT("Sequence %lld: schema '%s' completed after %d generated tokens"), Slot.VendedId, *Slot.BoundSchemaName, Slot.Generated.Num());
 					}
 					else
 					{

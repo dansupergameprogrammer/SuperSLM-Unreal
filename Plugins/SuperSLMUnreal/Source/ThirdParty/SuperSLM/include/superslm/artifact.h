@@ -85,6 +85,13 @@ enum class SslmSectionType : uint32_t {
 	DampedGreedyConstants = 42,
 	// D-SLM7036: dense, flag-gated QK-norm channel landing source/derived table.
 	QkChannelTable = 43,
+	// 1.20.0 (D-SLM8601): the base origin record, ORG1 -- the integrity hashes of the files this
+	// one was derived from by adding sections (sslm_attach_tokenizer.py, sslm_attach_schema.py),
+	// oldest first. Raw dtype, OPTIONAL, not flag-gated: absence loads exactly as before this type
+	// existed. An adapter converted against a listed file maps on this one (model.h's
+	// ParseBaseOrigin, adapter_marshal.h's base-hash step); nothing else reads it. Layout and
+	// rules: docs/sslm_format.md "Base origin record".
+	BaseOrigin = 44,
 };
 
 enum class SslmDtype : uint32_t {

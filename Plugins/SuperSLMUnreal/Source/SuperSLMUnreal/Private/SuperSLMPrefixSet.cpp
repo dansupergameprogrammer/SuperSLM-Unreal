@@ -58,7 +58,7 @@ void USuperSLMPrefixSet::PostEditChangeProperty(FPropertyChangedEvent& Event)
 	else if (Member == GET_MEMBER_NAME_CHECKED(USuperSLMPrefixSet, Entries)
 		&& (Property == GET_MEMBER_NAME_CHECKED(FSuperSLMPrefixSetEntry, Text) || Property == GET_MEMBER_NAME_CHECKED(FSuperSLMPrefixSetEntry, Input)))
 	{
-		const int32 Index = Event.GetArrayIndex(GET_MEMBER_NAME_CHECKED(USuperSLMPrefixSet, Entries).ToString());
+		const int32 Index = Event.GetArrayIndex(Event.MemberProperty);
 		SuperSLMPrefixSetTools::OnEntryTextEdited(*this, Index);
 	}
 }

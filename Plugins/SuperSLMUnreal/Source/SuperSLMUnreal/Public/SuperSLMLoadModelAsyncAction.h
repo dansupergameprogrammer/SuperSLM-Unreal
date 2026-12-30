@@ -73,6 +73,13 @@ public:
 	// name by Configure(). It also applies to the pooled GPU when SequenceBudget > 0.
 	// SequenceBudget is appended with default 0 for existing Blueprint graphs; positive values
 	// opt both backends into paging and are validated by their Configure().
+	// GpuContextCap and RestoreHeadroomBlocks are appended with defaults that keep every existing graph's
+	// behaviour (FrozenHearts plugin note PN-04). In pooled GPU mode each prefix block and each restore
+	// headroom block is sized by the GPU's context cap, not by SequenceBudget, so a model with a large
+	// context_cap can ask for a pool the adapter refuses. GpuContextCap (0 = the model's own context_cap)
+	// lowers the cap the GPU backend runs at, and with it those blocks; no GPU sequence or prefix can then
+	// grow past it. RestoreHeadroomBlocks (default 1, as both runtime configs) is the paged restore
+	// headroom on both backends. Out-of-range values go to Configure(), which refuses them by name.
 
 	/**
 	 * Loads Model. PoolSize: the most concurrent sequences on each backend. CpuTickBudgetMs: the
@@ -80,13 +87,16 @@ public:
 	 * SequenceLifecycleBudgetMs: the budget the model's predicted reset and adopt costs are
 	 * checked against. PrefixBlockCount: how many shared prefixes can be live at once (0, the
 	 * default, reserves none); applies to CPU and pooled GPU. SequenceBudget: 0 keeps legacy
-	 * mode; a positive value opts both backends into paging.
+	 * mode; a positive value opts both backends into paging. GpuContextCap: the context cap the GPU
+	 * backend runs at (0, the default, is the model's own); a smaller value shrinks the pooled GPU's
+	 * prefix and restore blocks. RestoreHeadroomBlocks: the paged restore headroom on both backends.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "SuperSLM|Load",
 		meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject", DisplayName = "Load SuperSLM Model"))
 	static USuperSLMLoadModelAsyncAction* LoadSuperSLMModelAsync(UObject* WorldContextObject, USuperSLMModel* Model,
 		bool bConfigureGpu = true, int32 PoolSize = 4, float CpuTickBudgetMs = 16.6f, float GpuTickBudgetMs = 2.0f,
-		float SequenceLifecycleBudgetMs = 16.0f, int32 PrefixBlockCount = 0, int32 SequenceBudget = 0);
+		float SequenceLifecycleBudgetMs = 16.0f, int32 PrefixBlockCount = 0, int32 SequenceBudget = 0,
+		int32 GpuContextCap = 0, int32 RestoreHeadroomBlocks = 1);
 
 	UPROPERTY(BlueprintAssignable, Category = "SuperSLM|Load")
 	FSuperSLMLoadModelDoneBP Loaded;
@@ -122,6 +132,8 @@ private:
 	int32 PoolSize = 4;
 	int32 PrefixBlockCount = 0;
 	int32 SequenceBudget = 0;
+	int32 GpuContextCap = 0;
+	int32 RestoreHeadroomBlocks = 1;
 	double CpuTickBudgetMs = 16.6;
 	double GpuTickBudgetMs = 2.0;
 	double SequenceLifecycleBudgetMs = 16.0;

@@ -7,6 +7,8 @@
 #   TARGET   g2 | g3 | g4 | g5 | g6   every executable whose bracket is that step (default: all five)
 #            f2                  the precached-prefixes GPU cells (tests/precache-gpu, plan step F1/F2)
 #            e5                  the precached-prefixes E5 GPU cell (pcg_cell_9_10; its capture leg is box-only)
+#            gd                  the delta prefix GPU cells (pcg_cell_delta, pcg_cell_delta_faults; 1.20.0)
+#            ao                  the base origin record GPU cell (pcg_cell_base_origin; 1.20.0)
 #            <exe name>          one executable from the table below (e.g. pkvg_g2, g1d_cell_3_6f)
 #   --out    default <repo>/out/pkvg (the exes must sit under the repo: the shader staleness check walks up
 #            from the exe to src/gpu/shaders)
@@ -95,6 +97,9 @@ pcg_cell_schema|plain|F2|../precache-gpu/pcg_cell_schema|
 pcg_cell_budget_snapshot|plain|F2|../precache-gpu/pcg_cell_budget_snapshot|
 pcg_cell_restore_derived|plain|F2|../precache-gpu/pcg_cell_restore_derived|
 pcg_cell_9_10|plain|E5|../precache-gpu/pcg_cell_9_10|
+pcg_cell_delta|plain|GD|../precache-gpu/pcg_cell_delta|
+pcg_cell_delta_faults|alloc|GD|../precache-gpu/pcg_cell_delta_faults|
+pcg_cell_base_origin|plain|AO|../precache-gpu/pcg_cell_base_origin|
 '
 # Host-only programs (no engine): the suite's process runner.
 HOST_TABLE="pkvg_suite"

@@ -65,15 +65,17 @@ enum class AdapterLoadStatus {
 	                          // before any section was even parsed: bad magic, unsupported
 	                          // version, truncation, integrity mismatch, etc.)
 	ModelRejected,            // SslmModel::Load rejection deeper than the container (structural/
-	                          // domain: WGT1/DFS1/UFS1/CFG1/SIL1)
+	                          // domain: WGT1/DFS1/UFS1/CFG1/SIL1), or a malformed BaseOrigin
+	                          // section in the adapter artifact (1.20.0)
 	MissingProvenanceSection, // no Provenance section at all
 	BadAdp1Size,              // Provenance section shorter than the 68-byte fixed prefix, or the
 	                          // declared name length overruns it
 	BadAdp1Magic,             // Provenance section's first 4 bytes are not "ADP1"
 	BadAdp1Version,           // ADP1 version field != kAdp1Version
 	BadAdp1Reserved,          // ADP1's reserved field != 0
-	BaseHashMismatch,         // ADP1's declared base_artifact_hash != the base actually mapped
-	                          // (ValidateAmplifyingFoldBaseHash)
+	BaseHashMismatch,         // ADP1's declared base_artifact_hash is neither the integrity hash of
+	                          // the base actually mapped (ValidateAmplifyingFoldBaseHash) nor,
+	                          // from 1.20.0, a file that base's origin record lists
 	MissingWeightsSection,    // no Weights section (needed for lora_A/lora_B)
 	MissingDeltaFoldSection,  // no DeltaFoldScales section
 	MissingUFoldSection,      // no UFoldScales section
@@ -280,6 +282,13 @@ struct BaseModelGeometry {
 	// num_attention_heads * head_dim, matching the base forward path's own q_width (GS-04/GS-13).
 	uint64_t q_width = 0;
 	std::array<uint8_t, superslm::kIntegrityHashBytes> base_artifact_hash{};
+	// 1.20.0 (D-SLM8601): the base's origin record, the files it was derived from by adding
+	// sections (model.h, SslmBaseOrigin). Default: no record, and then only the base's own hash
+	// is accepted. The two adapter maps fill it from the copy the model handle parsed at map;
+	// the tools that load an adapter against a base file (sslm_generate, sslm_lora_switch_demo,
+	// t2113_b6b_adapter_delta_smoke) fill it with SslmModelView::ReadBaseOrigin where they fill
+	// base_artifact_hash. The test suites that build a geometry by hand leave the default.
+	superslm::SslmBaseOrigin base_origin;
 };
 
 // Extracted from `LoadAdapterArtifact` below (verbatim body, `out.view_`/
@@ -296,6 +305,20 @@ inline AdapterLoadStatus PopulateAdapterFromView(const superslm::SslmModelView& 
                                                   const BaseModelGeometry& base, AdapterMeta& meta,
                                                   std::vector<superslm::LayerAdapter>& layer_adapters,
                                                   std::string* err) {
+	// --- BaseOrigin (1.20.0): an adapter artifact has no use for the record, and one it carries is
+	// never consulted (the record that counts is the base's, below). A malformed one is still a
+	// malformed artifact: refused here, as the model maps refuse it, never read as if absent.
+	// This is the first check: an adapter whose own record is malformed is ModelRejected before
+	// any ADP1 status and before the base-hash step, so it is never reported as a base mismatch.
+	{
+		superslm::SslmBaseOrigin own;
+		const char* why = nullptr;
+		if (!view.ReadBaseOrigin(own, &why)) {
+			if (err) *err = std::string("adapter carries a malformed BaseOrigin section: ") + (why ? why : "");
+			return AdapterLoadStatus::ModelRejected;
+		}
+	}
+
 	// --- ADP1 (Provenance) -- via the view's own Section() forwarder. ---------------------------------
 	const superslm::SslmSectionView* prov = view.Section(superslm::SslmSectionType::Provenance);
 	if (!prov) {
@@ -350,10 +373,15 @@ inline AdapterLoadStatus PopulateAdapterFromView(const superslm::SslmModelView& 
 	}
 
 	// --- base-hash (design Sec9 item (d), ValidateAmplifyingFoldBaseHash) --
+	// 1.20.0 (D-SLM8601): the adapter is accepted when the hash it names is the mapped base's own
+	// integrity hash (the exact check, unchanged) or one of the files the base records it was
+	// derived from (base.base_origin). The geometry checks below run either way.
 	std::string hash_err;
 	if (superslm::ValidateAmplifyingFoldBaseHash(meta.base_artifact_hash, base.base_artifact_hash,
-	                                              &hash_err) != superslm::SslmModelStatus::Ok) {
-		if (err) *err = "adapter base-hash mismatch: " + hash_err;
+	                                              &hash_err) != superslm::SslmModelStatus::Ok &&
+	    !base.base_origin.Lists(meta.base_artifact_hash)) {
+		if (err) *err = "adapter base-hash mismatch: " + hash_err +
+		                 (base.base_origin.count ? " (nor any file its origin record lists)" : "");
 		return AdapterLoadStatus::BaseHashMismatch;
 	}
 

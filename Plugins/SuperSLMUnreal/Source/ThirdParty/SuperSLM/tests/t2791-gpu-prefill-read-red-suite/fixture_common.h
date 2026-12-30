@@ -308,6 +308,8 @@ inline const char* StatusName(SslmGpuStatus s) {
 		case 30: return "SSLM_RESTORE_PRODUCER_MISMATCH";
 		case 31: return "SSLM_GPU_FORCED_TABLE_ABSENT";
 		case 32: return "SSLM_GPU_CONTEXT_CAP_EXCEEDED";
+		case 33: return "SSLM_GPU_ROWS_CHUNK_OPEN";
+		case 34: return "SSLM_RESTORE_PARENT_MISMATCH";
 		default: return "UNKNOWN_STATUS";
 	}
 }

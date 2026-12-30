@@ -383,7 +383,7 @@ namespace SuperSLMRuntime
 		{
 			ReleaseModelMapping(BaseMapping);
 			OutError = (Status == SSLM_ADAPTER_MODEL_MISMATCH)
-				? FString::Printf(TEXT("adapter %s was built for a different base model than %s (SSLM_ADAPTER_MODEL_MISMATCH)"), *AbsolutePath, *Base.GetName())
+				? FString::Printf(TEXT("adapter %s does not fit base model %s: the base it was built for is neither that model file nor a file that model file was derived from (SSLM_ADAPTER_MODEL_MISMATCH)"), *AbsolutePath, *Base.GetName())
 				: FString::Printf(TEXT("sslm_adapter_map rejected %s (%s)"), *AbsolutePath, *StatusText(Status));
 			return 0;
 		}

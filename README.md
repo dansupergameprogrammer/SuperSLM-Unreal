@@ -1,14 +1,20 @@
 # SuperSLM for Unreal Engine
 
 **A deterministic language model that runs inside your game.** SuperSLM-Unreal is the Unreal
-Engine 5.8 reference implementation of [SuperSLM](https://github.com/dansupergameprogrammer/SuperSLM),
+Engine 5.9 reference implementation of [SuperSLM](https://github.com/dansupergameprogrammer/SuperSLM),
 a small-language-model runtime written for games. The model runs on the player's own machine, off
 the game thread, and gives the same answer to the same prompt every time.
 
 It needs no server, API key or internet connection. The model ships with your game as an Unreal
 asset, and the plugin schedules its work around your frame.
 
-> **Status: 1.5.2.** Released; built and tested on Windows x64. 1.5.2 reads prompts faster on Windows CPUs with
+> **Experimental pre-release for Unreal Engine 5.9.** This version needs UE 5.9 and does not build on 5.8. For 5.8, use
+> [v1.5.2](https://github.com/dansupergameprogrammer/SuperSLM-Unreal/releases/tag/v1.5.2). It has had a short editor test run on UE 5.9 on Windows x64 and no Shipping, packaging or rendering test there.
+
+> **Status: 1.6.0, unreleased.** In development on a pre-release SuperSLM (the 1.20.0 candidate): adapters load on
+> a model file that gained tokenizer or schema sections, the GPU reads a prompt after an adopted prefix several
+> tokens per pass, and the Load node takes a GPU context cap and restore headroom. The latest release is 1.5.2,
+> built and tested on Windows x64. 1.5.2 reads prompts faster on Windows CPUs with
 > AVX-512 and builds with shared precompiled headers off. 1.5.1 gives the GPU backend's first launch after
 > an install the time it needs to build its shaders. 1.5 moved to SuperSLM 1.19, added JSON arrays
 > to schemas, and made a schema-bound generation that finishes its JSON document end cleanly: it completes, and
@@ -162,9 +168,9 @@ plain C++ over the public API: [`ExampleProject/Source/ExampleProject`](ExampleP
 
 ## Requirements
 
-- Unreal Engine 5.8.
+- Unreal Engine 5.9.
 - Windows x64. Linux x64 and macOS share the sources but have not been built or tested.
-- A C++ project and the Visual Studio toolchain UE 5.8 requires. The plugin compiles from source.
+- A C++ project and the Visual Studio toolchain UE 5.9 requires. The plugin compiles from source.
 - The Windows SDK's DirectX Shader Compiler (`dxc.exe`), used to build the GPU shaders.
 - For the GPU backend, a D3D12 GPU.
 - A model of 0.5B to 1.5B parameters, the range the plugin is designed for.
@@ -228,7 +234,7 @@ model. See [Assets and Import](docs/ASSETS_AND_IMPORT.md).
 
 SuperSLM is the engine-independent runtime: the `.sslm` format, the converter, the inference kernels,
 constrained decoding and the determinism guarantee. This plugin builds SuperSLM's sources, vendored
-unmodified at a pinned release tag (currently `v1.19.0`), with the engine's own toolchain. Nothing is
+unmodified at a pinned release tag (`v1.19.0` in release 1.5.2; the unreleased 1.6.0 pins the 1.20.0 candidate), with the engine's own toolchain. Nothing is
 downloaded at build time and no prebuilt library is used. For the runtime's internals, see the
 [SuperSLM repository](https://github.com/dansupergameprogrammer/SuperSLM).
 

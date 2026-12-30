@@ -21,6 +21,7 @@ public class SuperSLMUnrealMCP : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
 			"Json",
+			"AsyncFunctionResult",
 			"SuperSLMUnreal",
 			"SuperSLMUnrealEditor",
 			"ToolsetRegistry",

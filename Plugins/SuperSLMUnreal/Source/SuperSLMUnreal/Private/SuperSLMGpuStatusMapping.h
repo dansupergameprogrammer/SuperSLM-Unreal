@@ -77,6 +77,10 @@ namespace SuperSLMGpuStatusMapping
 			case SslmGpuStatus::SSLM_GPU_CONTEXT_CAP_EXCEEDED: return "SSLM_GPU_CONTEXT_CAP_EXCEEDED";
 			// Multi-row GPU passes (1.18.0): a save while a row chunk is open; nothing is written.
 			case SslmGpuStatus::SSLM_GPU_ROWS_CHUNK_OPEN: return "SSLM_GPU_ROWS_CHUNK_OPEN";
+			// Ordinal 34, appended by the 1.20.0 candidate for delta prefix saves (gpu_1p0.h): the restore of an 'SPD1'
+			// delta whose parent is not the one it was saved on. The plugin calls no delta verb and writes no 'SPD1'
+			// blob, so none of its own calls returns it; the arm is here because the switch must name every status.
+			case SslmGpuStatus::SSLM_RESTORE_PARENT_MISMATCH: return "SSLM_RESTORE_PARENT_MISMATCH";
 		}
 		// After the switch, not a default label inside it (see SuperSLMStatusMapping.h).
 		return "SSLM_GPU_STATUS_UNKNOWN";
