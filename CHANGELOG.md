@@ -50,6 +50,8 @@ changed. A cached prefix written by 1.5.x counts as a miss and is rebuilt by pre
 
 - **The plugin now needs Unreal Engine 5.9 and does not build on 5.8.** 1.5.2 is the latest release for 5.8.
 - The MCP toolset returns `UAsyncFunctionResultString`, which replaces `UToolCallAsyncResultString` in 5.9.
+- The MCP plugin compiles in a project that turns shared precompiled headers off (`bUseSharedPCHs = false`). One
+  include was missing.
 - An edit to a prefix set's text in the details panel finds its entry by property, as 5.9 asks. Finding it by name logged
   an engine warning on every edit.
 - Checked on 5.9 (Windows x64, source build, editor without a renderer): 72 automation tests covering import, save and
